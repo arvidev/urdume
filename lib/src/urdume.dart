@@ -227,15 +227,25 @@ void _install<T>(Map<Type, _Entry> registry, _Converter convert) {
 /// doubles for types with a converter, such as `double` and `num`).
 T? convert<T>(Object? raw) {
   if (raw == null) return null;
+  if (raw case final T value) {
+    // Checked only for doubles, so the common case costs no registry lookup.
+    if (raw is! double || raw.isFinite || !_registry.containsKey(T)) {
+      return value;
+    }
+    return null;
+  }
   final _Entry? entry = _registry[T];
-  if (entry != null && raw is double && !raw.isFinite) return null;
-  if (raw case final T value) return value;
-  if (entry == null) return null;
-  final Object? converted = attempt(
-    () => Urdume.onFailure == null
-        ? entry.convert(raw)
-        : quietly(() => entry.convert(raw)),
-  );
+  if (entry == null || (raw is double && !raw.isFinite)) return null;
+  // Inlined `quietly` + `attempt`: no closures on the conversion path.
+  final Object? converted;
+  _quiet++;
+  try {
+    converted = entry.convert(raw);
+  } on Exception {
+    return null;
+  } finally {
+    _quiet--;
+  }
   return converted is T ? converted : null;
 }
 
@@ -262,17 +272,6 @@ void notify(UrdumeFailure Function() failure) {
   final void Function(UrdumeFailure failure)? listener = Urdume.onFailure;
   if (listener == null || _quiet > 0) return;
   quietly(() => listener(failure()));
-}
-
-/// Runs [body] and turns any [Exception] into `null`.
-///
-/// Programming [Error]s (such as [StateError] or [RangeError]) are not caught.
-R? attempt<R>(R? Function() body) {
-  try {
-    return body();
-  } on Exception {
-    return null;
-  }
 }
 
 /// Why [raw] (not `null`) did not convert into [T], with a path relative to
@@ -317,6 +316,26 @@ String joinPath(String parent, String child) {
   return child.startsWith('[') ? '$parent$child' : '$parent.$child';
 }
 
+/// The last paths read with `getPath`, already split into steps.
+///
+/// Paths are usually string literals, so a few entries cover a whole app.
+/// It is cleared when full, which bounds the memory to [_maxCachedPaths]
+/// small lists even when paths are built at runtime.
+final Map<String, List<Object>> _steps = <String, List<Object>>{};
+const int _maxCachedPaths = 64;
+
+/// [parsePath], remembering the result for the next read of the same path.
+List<Object> stepsOf(String path) {
+  if (_steps[path] case final List<Object> steps) return steps;
+  final List<Object> steps = parsePath(path);
+  if (_steps.length >= _maxCachedPaths) _steps.clear();
+  return _steps[path] = steps;
+}
+
+const int _dot = 0x2E; // .
+const int _open = 0x5B; // [
+const int _close = 0x5D; // ]
+
 /// Splits a path like `owner.address.city` or `members[1].name` into its
 /// steps: `String` keys and `int` indexes.
 ///
@@ -332,38 +351,57 @@ List<Object> parsePath(String path) {
   int i = 0;
   bool afterDot = false;
   while (i < length) {
-    switch (path[i]) {
-      case '[':
+    switch (path.codeUnitAt(i)) {
+      case _open:
         if (afterDot) bad('expected a key after "." at $i');
         final int end = path.indexOf(']', i);
         if (end < 0) bad('unclosed "[" at $i');
-        final String digits = path.substring(i + 1, end);
-        final int? index = int.tryParse(digits);
-        if (index == null || index < 0 || '$index' != digits) {
-          bad('"[$digits]" is not a list index');
+        // A plain non-negative integer: digits only, no leading zero.
+        int index = 0;
+        bool valid = end > i + 1;
+        for (int d = i + 1; valid && d < end; d++) {
+          final int digit = path.codeUnitAt(d) - 0x30;
+          final bool leadingZero = d == i + 1 && digit == 0 && end > i + 2;
+          valid = digit >= 0 && digit <= 9 && !leadingZero;
+          index = index * 10 + digit;
+        }
+        // Beyond 15 digits the sum above may overflow (on the web too).
+        if (valid && end - i - 1 > 15) {
+          final String digits = path.substring(i + 1, end);
+          final int? parsed = int.tryParse(digits);
+          valid = parsed != null && '$parsed' == digits;
+          index = parsed ?? 0;
+        }
+        if (!valid) {
+          bad('"[${path.substring(i + 1, end)}]" is not a list index');
         }
         steps.add(index);
         i = end + 1;
-        if (i < length && path[i] != '.' && path[i] != '[') {
-          bad('expected "." or "[" at $i');
+        if (i < length) {
+          final int next = path.codeUnitAt(i);
+          if (next != _dot && next != _open) bad('expected "." or "[" at $i');
         }
-      case '.':
+      case _dot:
         if (steps.isEmpty || afterDot || i == length - 1) {
           bad('empty key at $i');
         }
         afterDot = true;
         i++;
         continue;
-      case ']':
+      case _close:
         bad('unexpected "]" at $i');
       default:
-        int end = i;
-        while (end < length && !'.[]'.contains(path[end])) {
+        int end = i + 1;
+        while (end < length) {
+          final int c = path.codeUnitAt(end);
+          if (c == _dot || c == _open || c == _close) break;
           end++;
         }
         steps.add(path.substring(i, end));
         i = end;
-        if (i < length && path[i] == ']') bad('unexpected "]" at $i');
+        if (i < length && path.codeUnitAt(i) == _close) {
+          bad('unexpected "]" at $i');
+        }
     }
     afterDot = false;
   }

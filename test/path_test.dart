@@ -65,6 +65,38 @@ void main() {
       expect(UrdumeValue<dynamic>('7').getPath<int>('').required, 7);
     });
 
+    test('the same path read again gives the same result', () {
+      for (int i = 0; i < 3; i++) {
+        expect(data.getPath<int>('settings.limits.daily').required, 100);
+        expect(data.getPath<String>('members[0].name').required, 'Bia');
+      }
+    });
+
+    test('many different paths (built at runtime) all read correctly', () {
+      final Map<String, dynamic> wide = {
+        'rows': [
+          for (int i = 0; i < 200; i++) {'v': i},
+        ],
+      };
+      for (int round = 0; round < 2; round++) {
+        for (int i = 0; i < 200; i++) {
+          expect(wide.getPath<int>('rows[$i].v').required, i);
+        }
+      }
+    });
+
+    test('long indexes are read exactly', () {
+      final UrdumeValue<int> far = UrdumeValue<dynamic>(<dynamic>[
+        1,
+      ]).getPath<int>('[1234567890123456]');
+      expect(far.orNull, isNull);
+      expect(far.path, '[1234567890123456]');
+      expect(
+        () => data.getPath<int>('members[99999999999999999999]'),
+        throwsArgumentError,
+      );
+    });
+
     test('keys may contain spaces, dashes and other characters', () {
       expect(
         <String, dynamic>{

@@ -304,10 +304,13 @@ a listener (the default) this costs nothing. `Urdume.reset()` clears it.
   [extension type](https://dart.dev/language/extension-types) over a record:
   each read costs one small allocation and no wrapper class.
 - Values that already have the right type are returned as they are, without
-  copying. Conversions are a single map lookup by type.
-- Detailed error messages are only built when `required` or `optional`
-  actually throw (or a listener asks for them), so the happy path pays
-  nothing for them.
+  copying or looking anything up. Conversions are a single map lookup by
+  type.
+- Paths (`owner.address.city`) and detailed error messages are only built
+  when `required` or `optional` actually throw, a listener asks for them, or
+  you read `.path`, so the happy path pays nothing for them.
+- `getPath` remembers the last 64 paths it split, so a path written as a
+  literal is parsed once.
 
 `.decode` decodes the string each time you access it, so keep the root in a
 variable when you read more than one field.
