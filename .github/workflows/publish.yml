@@ -10,6 +10,9 @@
 #   5. pub.dev itself only accepts tokens from this repository, for tags that
 #      match v{{version}}, issued to the "pub.dev" environment.
 # No secret is stored anywhere: pub.dev trusts the short-lived GitHub OIDC token.
+# After a successful publish, the GitHub release is created from the CHANGELOG
+# section of that version (the only job with write access, and only to
+# releases). A failed publish leaves no release behind.
 name: Publish to pub.dev
 
 on:
@@ -67,3 +70,32 @@ jobs:
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
       - run: dart pub get
       - run: dart pub publish --force
+
+  release:
+    name: GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release for the tag that was just published
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create the release from the CHANGELOG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; nothing to do."
+            exit 0
+          fi
+          awk -v v="$version" '$0 == "## " v {f=1; next} /^## /{f=0} f' CHANGELOG.md \
+            | sed '/./,$!d' > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md has no '## $version' section"
+            exit 1
+          fi
+          printf '\n```bash\ndart pub add urdume\n```\n\nOn pub.dev: https://pub.dev/packages/urdume/versions/%s\n' "$version" >> notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "urdume $version" --notes-file notes.md --latest
