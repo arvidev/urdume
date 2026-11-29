@@ -1,6 +1,6 @@
 name: urdume
 description: A tiny, zero-dependency fluent API for safe, null-aware JSON reading with lenient type conversions, nested navigation, and clear error paths.
-version: 1.0.0
+version: 1.0.1
 repository: https://github.com/arvidev/urdume
 issue_tracker: https://github.com/arvidev/urdume/issues
 

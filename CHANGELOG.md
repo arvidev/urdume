@@ -1,3 +1,16 @@
+## 1.0.1
+
+Faster reads with less memory, with no change in behavior or API.
+
+- Navigating no longer builds path strings: a value keeps its key and parent,
+  and the path is built only for errors, the observer and `.path`. Each step
+  now allocates one record instead of a record, a string and a closure.
+- Values that already have the requested type skip the registry lookup.
+- `getPath` splits paths without per-character strings and remembers the
+  last 64 paths.
+- Typical reads are 1.6x to 4.4x faster; `items` and `entries` over large
+  lists about 2x to 3.7x faster.
+
 ## 1.0.0
 
 Initial release.
