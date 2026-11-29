@@ -1,0 +1,234 @@
+import 'package:test/test.dart';
+import 'package:urdume/urdume.dart';
+
+enum Status { active, blocked }
+
+enum Priority {
+  low('P3'),
+  high('P1');
+
+  const Priority(this.code);
+
+  final String code;
+}
+
+final class Money {
+  const Money(this.cents);
+
+  final int cents;
+}
+
+final class User {
+  const User(this.name);
+
+  factory User.fromJson(Map<String, dynamic> json) =>
+      User(json.get<String>('name').required);
+
+  final String name;
+}
+
+extension type const Cents(int value) {}
+
+void main() {
+  setUp(Urdume.reset);
+  tearDown(Urdume.reset);
+
+  group('register', () {
+    test('covers T, T?, List<T> and List<T>?', () {
+      Urdume.register<Money>((raw) => raw is int ? Money(raw) : null);
+      expect(UrdumeValue<Money>(5).required.cents, 5);
+      expect(UrdumeValue<Money?>(5).required!.cents, 5);
+      expect(
+        UrdumeValue<List<Money>>(<dynamic>[1, 2]).required.map((m) => m.cents),
+        [1, 2],
+      );
+      expect(UrdumeValue<List<Money>?>(<dynamic>[1]).required, hasLength(1));
+      expect(UrdumeValue<Money>('x').orNull, isNull);
+    });
+
+    test('the converter never sees null', () {
+      Urdume.register<Money>((raw) {
+        expect(raw, isNotNull);
+        return null;
+      });
+      expect(UrdumeValue<Money>(null).orNull, isNull);
+      expect(UrdumeValue<List<Money>>(<dynamic>[null]).orNull, isNull);
+    });
+
+    test('rejects nullable types', () {
+      expect(() => Urdume.register<Money?>((raw) => null), throwsArgumentError);
+      expect(
+        () => Urdume.register<dynamic>((raw) => null),
+        throwsArgumentError,
+      );
+      expect(
+        () => Urdume.register<Object?>((raw) => null),
+        throwsArgumentError,
+      );
+    });
+
+    test('refuses to replace a converter unless replace: true', () {
+      Urdume.register<Money>((raw) => null);
+      expect(() => Urdume.register<Money>((raw) => null), throwsStateError);
+      expect(() => Urdume.register<int>((raw) => 0), throwsStateError);
+      Urdume.register<Money>((raw) => const Money(1), replace: true);
+      expect(UrdumeValue<Money>('anything').required.cents, 1);
+    });
+
+    test(
+      'catches extension types, which are their representation at runtime',
+      () {
+        expect(() => Urdume.register<Cents>((raw) => null), throwsStateError);
+        expect(UrdumeValue<int>(1999).parse(Cents.new).required.value, 1999);
+      },
+    );
+
+    test('can override a built-in on purpose', () {
+      Urdume.register<bool>((raw) => raw == 'yes' ? true : null, replace: true);
+      expect(UrdumeValue<bool>('yes').orNull, isTrue);
+      expect(UrdumeValue<bool>('true').orNull, isNull);
+      expect(
+        UrdumeValue<bool>(true).orNull,
+        isTrue,
+        reason: 'instances pass through',
+      );
+      expect(UrdumeValue<List<bool>>(<dynamic>['yes']).orNull, [true]);
+    });
+  });
+
+  group('registerModel', () {
+    setUp(() => Urdume.registerModel(User.fromJson));
+
+    test('reads String-keyed maps of any type', () {
+      expect(
+        UrdumeValue<User>(<String, dynamic>{'name': 'Ana'}).required.name,
+        'Ana',
+      );
+      expect(
+        UrdumeValue<User>(<dynamic, dynamic>{'name': 'Ana'}).required.name,
+        'Ana',
+      );
+      expect(
+        UrdumeValue<User>(<String, Object?>{'name': 'Ana'}).required.name,
+        'Ana',
+      );
+    });
+
+    test('rejects maps with non-String keys and non-maps', () {
+      expect(UrdumeValue<User>(<dynamic, dynamic>{1: 'Ana'}).orNull, isNull);
+      expect(UrdumeValue<User>('Ana').orNull, isNull);
+      expect(UrdumeValue<User>(<dynamic>[]).orNull, isNull);
+    });
+
+    test('a fromJson that throws reads as invalid', () {
+      expect(UrdumeValue<User>(<String, dynamic>{}).orNull, isNull);
+      expect(
+        UrdumeValue<List<User>>(<dynamic>[
+          <String, dynamic>{'name': 'Ana'},
+          <String, dynamic>{},
+        ]).orNull,
+        isNull,
+      );
+    });
+
+    test('same replace rule as register', () {
+      expect(() => Urdume.registerModel(User.fromJson), throwsStateError);
+      Urdume.registerModel((json) => const User('fixed'), replace: true);
+      expect(UrdumeValue<User>(<String, dynamic>{}).required.name, 'fixed');
+    });
+  });
+
+  group('registerEnum', () {
+    test('matches by name, case-sensitive by default', () {
+      Urdume.registerEnum(Status.values);
+      expect(UrdumeValue<Status>('blocked').orNull, Status.blocked);
+      expect(UrdumeValue<Status>('BLOCKED').orNull, isNull);
+      expect(UrdumeValue<Status>(' blocked').orNull, isNull);
+      expect(UrdumeValue<Status>(1).orNull, isNull);
+      expect(
+        UrdumeValue<List<Status>>(<dynamic>['active', 'blocked']).required,
+        Status.values,
+      );
+    });
+
+    test('caseSensitive: false matches any letter case', () {
+      Urdume.registerEnum(Status.values, caseSensitive: false);
+      expect(UrdumeValue<Status>('BLOCKED').orNull, Status.blocked);
+      expect(UrdumeValue<Status>('Active').orNull, Status.active);
+    });
+
+    test('by: matches a custom wire key', () {
+      Urdume.registerEnum(Priority.values, by: (p) => p.code);
+      expect(UrdumeValue<Priority>('P1').orNull, Priority.high);
+      expect(UrdumeValue<Priority>('high').orNull, isNull);
+      expect(UrdumeValue<Priority>('p1').orNull, isNull);
+      Urdume.registerEnum(
+        Priority.values,
+        by: (p) => p.code,
+        caseSensitive: false,
+        replace: true,
+      );
+      expect(UrdumeValue<Priority>('p1').orNull, Priority.high);
+    });
+
+    test('rejects two values with the same key', () {
+      expect(
+        () => Urdume.registerEnum(Status.values, by: (_) => 'same'),
+        throwsArgumentError,
+      );
+      expect(
+        Urdume.canConvert<Status>(),
+        isFalse,
+        reason: 'nothing registered on failure',
+      );
+    });
+
+    test('same replace rule as register', () {
+      Urdume.registerEnum(Status.values);
+      expect(() => Urdume.registerEnum(Status.values), throwsStateError);
+    });
+  });
+
+  group('canConvert, unregister and reset', () {
+    test('canConvert knows built-ins and registered types', () {
+      expect(Urdume.canConvert<int>(), isTrue);
+      expect(Urdume.canConvert<int?>(), isTrue);
+      expect(Urdume.canConvert<List<int>>(), isTrue);
+      expect(Urdume.canConvert<List<int>?>(), isTrue);
+      expect(Urdume.canConvert<Map<String, dynamic>>(), isTrue);
+      expect(Urdume.canConvert<Money>(), isFalse);
+      Urdume.register<Money>((raw) => null);
+      expect(Urdume.canConvert<Money>(), isTrue);
+    });
+
+    test('unregister removes the whole family and reports what it did', () {
+      Urdume.register<Money>((raw) => null);
+      expect(Urdume.unregister<Money>(), isTrue);
+      expect(Urdume.unregister<Money>(), isFalse);
+      expect(Urdume.canConvert<Money?>(), isFalse);
+      expect(Urdume.canConvert<List<Money>>(), isFalse);
+      expect(Urdume.canConvert<List<Money>?>(), isFalse);
+      expect(Urdume.unregister<Duration>(), isFalse);
+    });
+
+    test('unregister works for built-ins, reset brings them back', () {
+      expect(Urdume.unregister<int>(), isTrue);
+      expect(UrdumeValue<int>('12').orNull, isNull);
+      expect(
+        UrdumeValue<int>(12).orNull,
+        12,
+        reason: 'instances still pass through',
+      );
+      Urdume.reset();
+      expect(UrdumeValue<int>('12').orNull, 12);
+    });
+
+    test('reset drops every custom registration and override', () {
+      Urdume.registerEnum(Status.values);
+      Urdume.register<bool>((raw) => null, replace: true);
+      Urdume.reset();
+      expect(Urdume.canConvert<Status>(), isFalse);
+      expect(UrdumeValue<bool>('true').orNull, isTrue);
+    });
+  });
+}

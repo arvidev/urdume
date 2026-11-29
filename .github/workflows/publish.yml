@@ -1,0 +1,69 @@
+# Publishes to pub.dev when a release tag (v1.2.3) is pushed.
+#
+# Safety gates, in order:
+#   1. Only a tag push triggers it. Forks and pull requests cannot push tags,
+#      and the "release tags" ruleset lets only repository admins create v* tags.
+#   2. The tag must match the pubspec version and point at a commit on main.
+#   3. Analyze, tests and a dry run must pass before anything is published.
+#   4. The publish job runs in the "pub.dev" environment, which waits for a
+#      maintainer's approval and only accepts v* tags.
+#   5. pub.dev itself only accepts tokens from this repository, for tags that
+#      match v{{version}}, issued to the "pub.dev" environment.
+# No secret is stored anywhere: pub.dev trusts the short-lived GitHub OIDC token.
+name: Publish to pub.dev
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+      - name: Tag matches the pubspec version
+        run: |
+          version="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | tr -d '[:space:]')"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pubspec version $version"
+            exit 1
+          fi
+      - name: Tagged commit is on main
+        run: |
+          git fetch --no-tags --depth=1000 origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::$GITHUB_REF_NAME points at a commit that is not on main"
+            exit 1
+          fi
+      - run: dart pub get
+      - run: dart analyze --fatal-infos
+      - run: dart test
+      - run: dart pub publish --dry-run
+
+  publish:
+    name: Publish
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: pub.dev
+    permissions:
+      contents: read
+      id-token: write # lets setup-dart exchange the GitHub OIDC token for a pub.dev token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+      - run: dart pub get
+      - run: dart pub publish --force

@@ -1,0 +1,43 @@
+name: Dart CI
+
+# `pull_request` (never `pull_request_target`): runs from forks get a read-only
+# token and no secrets, so a third-party PR cannot publish or write anything.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    # These job names ("Dart 3.8.0", "Dart stable") are the required status
+    # checks of the main ruleset; rename them there too.
+    name: Dart ${{ matrix.sdk }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The minimum supported SDK (see pubspec.yaml) and the latest stable.
+        sdk: ['3.8.0', stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: ${{ matrix.sdk }}
+      - run: dart pub get
+      # The formatter output can change between SDKs; check it on stable only.
+      - if: matrix.sdk == 'stable'
+        run: dart format --output=none --set-exit-if-changed .
+      - run: dart analyze --fatal-infos
+      - run: dart test
+      - run: dart run example/main.dart
+      - if: matrix.sdk == 'stable'
+        run: dart pub publish --dry-run

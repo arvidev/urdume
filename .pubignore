@@ -1,0 +1,12 @@
+# When this file exists, pub ignores .gitignore for packaging, so repeat it.
+.dart_tool/
+.fvm/
+.packages
+build/
+coverage/
+doc/api/
+pubspec.lock
+
+# Development-only files that consumers don't need.
+.fvmrc
+.github/

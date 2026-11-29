@@ -1,0 +1,7 @@
+.dart_tool/
+.fvm/
+.packages
+build/
+coverage/
+doc/api/
+pubspec.lock
