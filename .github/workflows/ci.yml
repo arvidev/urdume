@@ -38,6 +38,8 @@ jobs:
         run: dart format --output=none --set-exit-if-changed .
       - run: dart analyze --fatal-infos
       - run: dart test
+      # The same tests compiled to JavaScript: the package also runs on the web.
+      - run: dart test -p node
       - run: dart run example/main.dart
       - if: matrix.sdk == 'stable'
         run: dart pub publish --dry-run

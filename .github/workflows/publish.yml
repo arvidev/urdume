@@ -53,6 +53,8 @@ jobs:
       - run: dart pub get
       - run: dart analyze --fatal-infos
       - run: dart test
+      # The same tests compiled to JavaScript: the package also runs on the web.
+      - run: dart test -p node
       - run: dart pub publish --dry-run
 
   publish:
