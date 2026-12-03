@@ -80,7 +80,7 @@ void main() {
         throwsA(isA<UrdumeException>()),
       );
       expect(failures.single.operation, UrdumeOperation.required);
-      expect(failures.single.error.message, 'is missing or null, expected int');
+      expect(failures.single.error.message, 'is null, expected int');
     });
 
     test('values from a failed source are reported, even when missing', () {
@@ -101,7 +101,7 @@ void main() {
       expect(failures.map((f) => f.path), ['ids[1]', 'ids[2]']);
       expect(failures.map((f) => f.key), [1, 2]);
       expect(failures.first.error.message, 'expected int, got String `x`');
-      expect(failures.last.error.message, 'is missing or null, expected int');
+      expect(failures.last.error.message, 'is null, expected int');
     });
 
     test('entries reports every skipped value', () {
@@ -118,7 +118,8 @@ void main() {
           .get('scores')
           .entries<int>((_) => throw const FormatException('nope'));
       expect(failures.map((f) => '${f.error.path}: ${f.error.message}'), [
-        'users[1].name: is missing or null, expected String',
+        'users[1].name: is missing, expected String '
+            '(no key "name" in users[1], which has "age")',
         'ids[0]: skipped, the reader returned null',
         'ids[1]: skipped, the reader returned null',
         'ids[2]: skipped, the reader returned null',

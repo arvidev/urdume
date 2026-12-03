@@ -32,8 +32,39 @@ Type _typeOf<X>() => X;
 ///
 /// Every registration of `T` also covers `T?`, `List<T>` and `List<T>?`.
 ///
-/// It also holds [onFailure], an observer for reads that fail.
+/// It also holds [onFailure], an observer for reads that fail, and
+/// [redactValues], which keeps JSON values out of error messages.
 abstract final class Urdume {
+  /// Whether error messages hide the JSON values they would show.
+  ///
+  /// Error messages quote the value that failed (``got String `jane@x.com` ``)
+  /// and list the keys around a missing one. That is great while developing,
+  /// but messages end up in logs and crash reporters, and API responses carry
+  /// personal data. With `redactValues` on, messages keep the path, the types
+  /// and the counts, and drop the values and the keys:
+  ///
+  /// ```text
+  /// UrdumeException at user.email: expected int, got String `jane@x.com`
+  /// UrdumeException at user.email: expected int, got String (value hidden)
+  /// ```
+  ///
+  /// Turn it on for release builds, in code:
+  ///
+  /// ```dart
+  /// Urdume.redactValues = kReleaseMode;
+  /// ```
+  ///
+  /// or at build time, so it holds from the first read and in every isolate:
+  ///
+  /// ```bash
+  /// flutter build apk --dart-define=urdume.redactValues=true
+  /// ```
+  ///
+  /// It only changes the text of messages. [UrdumeFailure.raw] still carries
+  /// the raw value to your [onFailure] listener, which decides what to log.
+  /// [reset] restores the build-time default (`false` unless defined).
+  static bool redactValues = _redactByDefault;
+
   /// Called for every read that fails, with everything known about it.
   ///
   /// Fallbacks like `orNull` and `items` keep your app running when data is
@@ -182,7 +213,8 @@ abstract final class Urdume {
   }
 
   /// Restores the registry to the built-in converters, removing every custom
-  /// registration and override, and clears [onFailure].
+  /// registration and override, clears [onFailure] and restores
+  /// [redactValues] to its build-time default.
   ///
   /// Useful in `tearDown` to keep tests isolated.
   static void reset() {
@@ -190,8 +222,13 @@ abstract final class Urdume {
       ..clear()
       ..addAll(_builtIns());
     onFailure = null;
+    redactValues = _redactByDefault;
   }
 }
+
+/// `--dart-define=urdume.redactValues=true` turns [Urdume.redactValues] on by
+/// default.
+const bool _redactByDefault = bool.fromEnvironment('urdume.redactValues');
 
 void _put<T>(_Converter convert, {required bool replace}) {
   if (null is T) {
@@ -294,14 +331,14 @@ UrdumeException _explain<T>(Object raw) {
   } on UrdumeException catch (nested) {
     return nested;
   } on Exception catch (e) {
-    return UrdumeException('', '${mismatch<T>(raw)}, threw $e');
+    return UrdumeException('', '${mismatch<T>(raw)}, threw ${thrown(e)}');
   }
   return UrdumeException('', mismatch<T>(raw));
 }
 
 /// `expected T, got X `raw``, plus a hint when it helps.
 String mismatch<T>(Object raw) {
-  final String base = 'expected $T, got ${raw.runtimeType} `${preview(raw)}`';
+  final String base = 'expected $T, got ${shown(raw)}';
   if (raw is double && !raw.isFinite) return '$base (not a finite number)';
   if (raw is! T && !Urdume.canConvert<T>()) {
     return '$base (no converter registered for $T; see Urdume.register)';
@@ -324,12 +361,22 @@ String joinPath(String parent, String child) {
 final Map<String, List<Object>> _steps = <String, List<Object>>{};
 const int _maxCachedPaths = 64;
 
+/// The last path given to [stepsOf] and its steps: reading the same literal
+/// path in a loop skips even the map lookup.
+String _lastPath = '';
+List<Object> _lastSteps = const <Object>[];
+
 /// [parsePath], remembering the result for the next read of the same path.
 List<Object> stepsOf(String path) {
-  if (_steps[path] case final List<Object> steps) return steps;
-  final List<Object> steps = parsePath(path);
-  if (_steps.length >= _maxCachedPaths) _steps.clear();
-  return _steps[path] = steps;
+  if (identical(path, _lastPath)) return _lastSteps;
+  List<Object>? steps = _steps[path];
+  if (steps == null) {
+    steps = parsePath(path);
+    if (_steps.length >= _maxCachedPaths) _steps.clear();
+    _steps[path] = steps;
+  }
+  _lastPath = path;
+  return _lastSteps = steps;
 }
 
 const int _dot = 0x2E; // .
@@ -410,13 +457,41 @@ List<Object> parsePath(String path) {
 
 const int _maxPreview = 60;
 
-/// [raw] as text, shortened so error messages stay readable.
-String preview(Object raw) {
-  final String text = raw.toString();
-  return text.length <= _maxPreview
-      ? text
-      : '${text.substring(0, _maxPreview - 1)}…';
+/// [text], shortened so error messages stay readable.
+String _shorten(String text) => text.length <= _maxPreview
+    ? text
+    : '${text.substring(0, _maxPreview - 1)}…';
+
+/// [raw] for an error message: its type and a preview of its value, or only
+/// its type when [Urdume.redactValues] is on.
+String shown(Object raw) => Urdume.redactValues
+    ? '${raw.runtimeType} (value hidden)'
+    : '${raw.runtimeType} `${_shorten(raw.toString())}`';
+
+/// An exception thrown by user code, for an error message. Its text may quote
+/// data, so only its type is shown when [Urdume.redactValues] is on.
+String thrown(Object error) =>
+    Urdume.redactValues ? '${error.runtimeType}' : '$error';
+
+/// The keys of a non-empty [map] for an error message: `"a", "b"`, or only
+/// how many there are when [Urdume.redactValues] is on.
+String keysOf(Map<dynamic, dynamic> map) {
+  final int count = map.length;
+  if (Urdume.redactValues) return count == 1 ? '1 key' : '$count keys';
+  return _shorten(
+    map.keys.map((key) => key is String ? '"$key"' : '$key').join(', '),
+  );
 }
+
+/// What kind of JSON value [raw] is, in words: `a JSON object`, `a string`...
+String kindOf(Object raw) => switch (raw) {
+  Map<dynamic, dynamic>() => 'a JSON object',
+  List<dynamic>() => 'a JSON array',
+  String() => 'a string',
+  num() => 'a number',
+  bool() => 'a boolean',
+  _ => 'a ${raw.runtimeType}',
+};
 
 /// All-or-nothing list: `null` if any item can't be converted.
 List<E>? _strictList<E>(Object raw) {
@@ -437,11 +512,13 @@ UrdumeException? _explainList<E>(Object raw) {
   for (final Object? item in raw) {
     if (convert<E>(item) == null) {
       final String at = '[$index]';
-      if (item == null) {
-        return UrdumeException(at, 'is missing or null, expected $E');
-      }
+      if (item == null) return UrdumeException(at, 'is null, expected $E');
       final UrdumeException nested = explain<E>(item);
-      return UrdumeException(joinPath(at, nested.path), nested.message);
+      return UrdumeException(
+        joinPath(at, nested.path),
+        nested.message,
+        hint: nested.hint,
+      );
     }
     index++;
   }
@@ -466,6 +543,71 @@ Map<String, Object?>? _toStringObjectMap(Map<dynamic, dynamic> map) {
     result[key] = entry.value;
   }
   return result;
+}
+
+/// ISO 8601 first (the common case, handled by [DateTime.tryParse]), then the
+/// HTTP and e-mail formats.
+DateTime? _dateTime(String s) => DateTime.tryParse(s) ?? _httpDate(s);
+
+/// RFC 1123 / RFC 2822 (`Wed, 21 Oct 2015 07:28:00 GMT`, the HTTP `Date`
+/// header, RSS `pubDate`, e-mail `Date`) and RFC 850
+/// (`Wednesday, 21-Oct-15 07:28:00 GMT`). The weekday and the seconds are
+/// optional; without a zone the time is UTC.
+final RegExp _rfc1123 = RegExp(
+  r'^(?:[A-Za-z]{3,9},\s*)?(\d{1,2})[ -]([A-Za-z]{3})[ -](\d{4}|\d{2})'
+  r'\s+(\d{2}):(\d{2})(?::(\d{2}))?(?:\s*(GMT|UTC|UT|Z|[+-]\d{4}))?$',
+);
+
+/// ANSI C `asctime()`: `Sun Nov  6 08:49:37 1994`, always UTC.
+final RegExp _asctime = RegExp(
+  r'^[A-Za-z]{3} ([A-Za-z]{3}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$',
+);
+
+const List<String> _months = <String>[
+  'jan', 'feb', 'mar', 'apr', 'may', 'jun', //
+  'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
+];
+
+DateTime? _httpDate(String s) {
+  if (_rfc1123.firstMatch(s) case final RegExpMatch m) {
+    final String digits = m[3]!;
+    int year = int.parse(digits);
+    // RFC 2822: two-digit years 00-49 are 20xx, 50-99 are 19xx.
+    if (digits.length == 2) year += year < 50 ? 2000 : 1900;
+    return _utc(year, m[2]!, m[1]!, m[4]!, m[5]!, m[6], m[7]);
+  }
+  if (_asctime.firstMatch(s) case final RegExpMatch m) {
+    return _utc(int.parse(m[6]!), m[1]!, m[2]!, m[3]!, m[4]!, m[5], null);
+  }
+  return null;
+}
+
+/// The UTC instant of a matched date, or `null` when a field is out of range
+/// (`31 Feb`, `25:00`, an unknown month or offset).
+DateTime? _utc(
+  int year,
+  String monthName,
+  String dayText,
+  String hourText,
+  String minuteText,
+  String? secondText,
+  String? zone,
+) {
+  final int month = _months.indexOf(monthName.toLowerCase()) + 1;
+  final int day = int.parse(dayText);
+  final int hour = int.parse(hourText);
+  final int minute = int.parse(minuteText);
+  final int second = secondText == null ? 0 : int.parse(secondText);
+  if (month == 0 || hour > 23 || minute > 59 || second > 59) return null;
+  final DateTime time = DateTime.utc(year, month, day, hour, minute, second);
+  if (time.day != day) return null;
+  // A numeric zone like +0200 means local time is 2 hours ahead of UTC.
+  if (zone == null || zone.length < 5) return time;
+  final int zoneHours = int.parse(zone.substring(1, 3));
+  final int zoneMinutes = int.parse(zone.substring(3));
+  if (zoneHours > 23 || zoneMinutes > 59) return null;
+  final Duration offset = Duration(hours: zoneHours, minutes: zoneMinutes);
+  return zone.startsWith('-') ? time.add(offset) : time.subtract(offset);
 }
 
 /// Largest absolute epoch in milliseconds that [DateTime] accepts.
@@ -520,7 +662,7 @@ Map<Type, _Entry> _builtIns() {
   put<String>((raw) => raw is num ? raw.toString() : null);
   put<DateTime>(
     (raw) => switch (raw) {
-      final String s => DateTime.tryParse(s.trim()),
+      final String s => _dateTime(s.trim()),
       // Epoch is an instant: read it as UTC, like an ISO string ending in Z.
       final int ms when ms.abs() <= _maxEpochMilliseconds =>
         DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),

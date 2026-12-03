@@ -91,7 +91,7 @@ void main() {
           isA<UrdumeException>().having(
             (e) => e.message,
             'message',
-            'is missing or null, expected List<int>',
+            startsWith('is missing, expected List<int> (no key "nope"'),
           ),
         ),
       );

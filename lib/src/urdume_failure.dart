@@ -20,7 +20,8 @@ enum UrdumeOperation {
   /// `items` skipped a list item.
   items,
 
-  /// `entries` skipped a map entry.
+  /// `entries` or `mapOf` skipped a map entry (a value that failed, or for
+  /// `mapOf` a key that did not convert).
   entries,
 }
 

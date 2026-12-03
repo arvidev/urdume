@@ -63,6 +63,11 @@ void main() {
         'dark',
       );
       expect(UrdumeValue<dynamic>('7').getPath<int>('').required, 7);
+      expect(
+        <String, dynamic>{'a': 1}.getPath<Map<String, dynamic>>('').required,
+        {'a': 1},
+      );
+      expect(<String, dynamic>{'a': 1}.getPath<int>('').orNull, isNull);
     });
 
     test('the same path read again gives the same result', () {

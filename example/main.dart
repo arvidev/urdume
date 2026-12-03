@@ -1,7 +1,7 @@
 // Run with: dart run example/main.dart
 //
-// A tour of urdume, from the simplest reads to models, collections, errors
-// and failure monitoring. Every comment shows what the line prints.
+// A tour of urdume, from the simplest reads to models, collections, errors,
+// privacy and failure monitoring. Every comment shows what the line prints.
 import 'package:urdume/urdume.dart';
 
 // ── Your types ──────────────────────────────────────────────────────────────
@@ -78,6 +78,7 @@ const String response = '''
 {
   "id": "42", "title": "Urdume Team", "active": "TRUE", "rating": "4.5", "price": 1999, "discount": -5,
   "createdAt": "2026-11-27T10:00:00Z", "updatedAt": 1795773600000, "site": " https://dart.dev ",
+  "modifiedAt": "Fri, 27 Nov 2026 10:00:00 GMT", "weight": 2.5, "byId": {"7": "Ana", "9": "Bia", "x": "?"},
   "tags": ["dart", "json", 3], "ids": [1, "2", "x", 4], "matrix": [[1, 2], [3, "4"]],
   "owner": {"name": "Ana", "age": 30, "role": "ADMIN", "plan": "P1", "address": {"city": "Rio", "zip": "20000-000"}},
   "members": [{"name": "Bia", "role": "member"}, {"age": 3}, {"first_name": "Caio", "age": "41"}],
@@ -104,6 +105,7 @@ void main() {
   collections(root);
   models(root);
   errors(root);
+  privacy(root);
   monitoring(root);
 }
 
@@ -129,9 +131,14 @@ void conversions(UrdumeValue<dynamic> root) {
   print(root.get<String>('price').required); // 1999 (from 1999)
   print(root.get<DateTime>('createdAt').required); // 2026-11-27 10:00:00.000Z
   print(root.get<DateTime>('updatedAt').required); // same, from epoch ms
+  print(root.get<DateTime>('modifiedAt').required); // same, from an HTTP date
   print(root.get<Uri>('site').required.host); // dart.dev (trimmed)
   print(root.get('settings').get<bool>('beta').required); // true (from 1)
   print(root.get<int>('title').orNull); // null: "Urdume Team" is not an int
+  print(root.get<int>('weight').required); // 2 (2.5 truncated, like toInt)
+  print(
+    root.get<int>('weight').onlyInt.orNull,
+  ); // null: onlyInt keeps decimals out
 }
 
 /// 3. Walk nested objects and lists.
@@ -181,6 +188,7 @@ void collections(UrdumeValue<dynamic> root) {
   print(root.get('ids').items<int>().required); // [1, 2, 4]
   print(root.get<List<String>>('tags').required); // [dart, json, 3]
   print(root.get('scores').entries<int>().required); // {ana: 10, bia: 20}
+  print(root.get('byId').mapOf<int, String>().required); // {7: Ana, 9: Bia}
   print(
     root.get('matrix').items((row) => row.items<int>().orNull).required,
   ); // [[1, 2], [3, 4]]
@@ -202,11 +210,19 @@ void models(UrdumeValue<dynamic> root) {
   print(root.get('members').items<User>().required);
 }
 
-/// 7. Errors say where and why.
+/// 7. Errors say where, why and what to do.
 void errors(UrdumeValue<dynamic> root) {
   section('7. Errors');
-  attempt(() => root.get<String>('subtitle').required);
-  // UrdumeException at subtitle: is missing or null, expected String
+  attempt(() => root.getPath<String>('owner.phone.number').required);
+  // UrdumeException at owner.phone.number: is missing, expected String (no key "phone" in owner, which has "name", "age", "role", "plan", "address")
+  // Hint: use optional, orNull or or(...) if the value can be absent.
+
+  attempt(() => root.getPath<String>('members[5].name').optional);
+  // nothing: optional accepts a missing value
+
+  attempt(() => root.getPath<int>('members[5].age').required);
+  // UrdumeException at members[5].age: is missing, expected int (no index 5 in members, which has 3 items)
+  // Hint: use optional, orNull or or(...) if the value can be absent.
 
   attempt(() => root.get<int>('title').required);
   // UrdumeException at title: expected int, got String `Urdume Team`
@@ -215,7 +231,8 @@ void errors(UrdumeValue<dynamic> root) {
   // UrdumeException at scores.caio: expected int, got String `n/a`
 
   attempt(() => root.get<List<User>>('members').required);
-  // UrdumeException at members[1].name: is missing or null, expected String
+  // UrdumeException at members[1].name: is missing, expected String (no key "name" in the object, which has "age")
+  // Hint: use optional, orNull or or(...) if the value can be absent.
 
   attempt(() => root.get<int>('discount').where((d) => d >= 0).required);
   // UrdumeException at discount: failed validation
@@ -224,9 +241,24 @@ void errors(UrdumeValue<dynamic> root) {
   // UrdumeException at <root>: invalid JSON: Unexpected end of input (offset 9)
 }
 
-/// 8. See the failures that fallbacks would hide.
+/// 8. Keep personal data out of messages that reach logs.
+void privacy(UrdumeValue<dynamic> root) {
+  section('8. Privacy');
+  Urdume.redactValues = true; // e.g. kReleaseMode in a Flutter app
+
+  attempt(() => root.get<int>('title').required);
+  // UrdumeException at title: expected int, got String (value hidden)
+
+  attempt(() => root.getPath<int>('owner.phone').required);
+  // UrdumeException at owner.phone: is missing, expected int (no key "phone" in owner, which has 5 keys)
+  // Hint: use optional, orNull or or(...) if the value can be absent.
+
+  Urdume.redactValues = false;
+}
+
+/// 9. See the failures that fallbacks would hide.
 void monitoring(UrdumeValue<dynamic> root) {
-  section('8. Monitoring');
+  section('9. Monitoring');
   Urdume.onFailure = (failure) => print('[log] $failure');
 
   root.get<int>('title').or(0);
