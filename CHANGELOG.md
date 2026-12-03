@@ -1,3 +1,54 @@
+## 1.1.1
+
+Faster reads, conversions, dates, lists and failures; no operation got
+slower. The API and every result are the same as in 1.1.0. One error message
+changes, and only with `redactValues` on: see Fixed.
+
+### Changed
+
+Measured with `benchmark/bin/operations.dart` (native code, Apple M4, Dart
+3.14), 1.1.0 -> 1.1.1:
+
+- Single fields: `get<int>('k').or(0)` 15 -> 9 ns, and the same for
+  `orNull`, `orElse`, `required` and `optional`. A missing key 16 -> 9 ns.
+  The read is compiled in place and usually allocates nothing.
+- Conversions: `"42"` -> int 33 -> 24 ns, `4.5` -> int 29 -> 18 ns, `"4.5"`
+  -> num 65 -> 39 ns, a registered model 72 -> 50 ns.
+- Dates: ISO 8601 with a time zone 590 -> 61 ns and the standard HTTP date
+  1926 -> 66 ns, read straight from the characters instead of through a
+  regular expression. ISO dates without a time zone 1095 -> 480 ns (what is
+  left is Dart looking up the local offset). Unusual shapes take the old
+  route and give the same `DateTime` as before.
+- Navigation: three chained `get`s 44 -> 32 ns, a 3-level `getPath` 47 -> 36
+  ns, a single-key `getPath` 22 -> 14 ns, `at` 25 -> 18 ns.
+- Lists and maps of 1000 elements: `items<int>` 11.5 -> 7.2 µs,
+  `items<Member>` 75 -> 56 µs, `get<List<int>>` 8.1 -> 6.3 µs,
+  `entries<int>` 35 -> 28 µs, `mapOf<String, int>` 43 -> 33 µs.
+- Failures: `required` on a missing value 3.5 -> 2.0 µs, an invalid value
+  with `onFailure` set 543 -> 266 ns.
+- `String` -> `Uri` and `.decode` are unchanged: their time is spent inside
+  the Dart SDK.
+
+The cost is code size: on arm64, in a release build, each read takes about
+70 bytes more (about 180 instead of 110, the same as a hand-written cast),
+so about 70 KB in an app with 1,000 reads, plus 8 KB once.
+
+### Added
+
+- `benchmark/bin/operations.dart`, which measures every operation (73
+  cases), to compare versions of the package.
+
+### Fixed
+
+- With `Urdume.redactValues` on, the `invalid JSON` message of `.decode` no
+  longer carries the platform's reason. Compiled to JavaScript, that reason
+  quotes the source (`"jane@example.com" is not valid JSON`), so personal
+  data could reach logs. The message is now `invalid JSON`, plus the offset
+  when the platform gives one. With `redactValues` off it is unchanged.
+- The tests pass compiled to JavaScript too (`dart test -p node`). Three of
+  them assumed the Dart VM: an integer JavaScript cannot represent, the name
+  of a list type and the text of the JSON error.
+
 ## 1.1.0
 
 Faster reads, clearer and safer errors, more formats. Every read that

@@ -70,6 +70,59 @@ void main() {
       expect(<String, dynamic>{'a': 1}.getPath<int>('').orNull, isNull);
     });
 
+    test('a single key reads exactly like get', () {
+      final UrdumeValue<String> viaPath = data.getPath<String>('a');
+      final UrdumeValue<String> viaGet = data.get<String>('a');
+      expect(viaPath.orNull, isNull);
+      expect(viaPath.path, 'a');
+      expect(viaPath.key, 'a');
+      expect(_message(() => viaPath.required), _message(() => viaGet.required));
+
+      final Map<String, dynamic> flat = {'name': 'Bia', 'age': '3'};
+      expect(flat.getPath<String>('name').required, 'Bia');
+      expect(flat.getPath<int>('age').required, 3);
+      expect(flat.getPath<int>('age').key, 'age');
+      expect(flat.getPath<int>('age').path, 'age');
+      expect(flat.getPath('name').get<int>('x').path, 'name.x');
+      expect(UrdumeValue<dynamic>(flat).getPath<int>('age').required, 3);
+      expect(
+        _message(() => flat.getPath<int>('name').required),
+        _message(() => flat.get<int>('name').required),
+      );
+    });
+
+    test(
+      'a path keeps its key, path and parent in the values read from it',
+      () {
+        final UrdumeValue<dynamic> limits = data.getPath('settings.limits');
+        expect(limits.key, 'limits');
+        expect(limits.path, 'settings.limits');
+        expect(limits.get<int>('daily').required, 100);
+        expect(limits.get<int>('daily').path, 'settings.limits.daily');
+        expect(limits.to<Map<String, dynamic>>().path, 'settings.limits');
+        expect(limits.to<Map<String, dynamic>>().key, 'limits');
+        expect(limits.entries<int>().path, 'settings.limits');
+        expect(limits.getPath<int>('').key, 'limits');
+        expect(
+          _message(() => limits.get<int>('weekly').required),
+          _message(
+            () =>
+                data.get('settings').get('limits').get<int>('weekly').required,
+          ),
+        );
+        final UrdumeValue<dynamic> second = data.getPath('members[1]');
+        expect(second.key, 1);
+        expect(second.path, 'members[1]');
+        expect(second.get<int>('age').required, 3);
+        expect(
+          _message(() => second.get<String>('name').required),
+          _message(
+            () => data.get('members').at(1).get<String>('name').required,
+          ),
+        );
+      },
+    );
+
     test('the same path read again gives the same result', () {
       for (int i = 0; i < 3; i++) {
         expect(data.getPath<int>('settings.limits.daily').required, 100);

@@ -223,6 +223,41 @@ void main() {
       expect(UrdumeValue<int>('12').orNull, 12);
     });
 
+    test('a change takes effect right after a read of the same type', () {
+      // The last type converted is remembered; every change forgets it.
+      expect(UrdumeValue<Money>(5).orNull, isNull);
+      Urdume.register<Money>((raw) => raw is int ? Money(raw) : null);
+      expect(UrdumeValue<Money>(5).orNull?.cents, 5);
+      expect(UrdumeValue<Money>(6).orNull?.cents, 6);
+
+      Urdume.register<Money>(
+        (raw) => raw is int ? Money(raw * 100) : null,
+        replace: true,
+      );
+      expect(UrdumeValue<Money>(5).orNull?.cents, 500);
+
+      expect(Urdume.unregister<Money>(), isTrue);
+      expect(UrdumeValue<Money>(5).orNull, isNull);
+
+      expect(UrdumeValue<int>('12').orNull, 12);
+      Urdume.register<int>((raw) => -1, replace: true);
+      expect(UrdumeValue<int>('12').orNull, -1);
+      Urdume.reset();
+      expect(UrdumeValue<int>('12').orNull, 12);
+    });
+
+    test('types read in turns keep their own converters', () {
+      Urdume.register<Money>((raw) => raw is int ? Money(raw) : null);
+      for (int i = 0; i < 3; i++) {
+        expect(UrdumeValue<int>('7').orNull, 7);
+        expect(UrdumeValue<Money>(7).orNull?.cents, 7);
+        expect(UrdumeValue<double>('7.5').orNull, 7.5);
+        expect(UrdumeValue<Duration>(7).orNull, isNull);
+        expect(UrdumeValue<double>(double.nan).orNull, isNull);
+        expect(UrdumeValue<Object>(double.nan).orNull, isNaN);
+      }
+    });
+
     test('reset drops every custom registration and override', () {
       Urdume.registerEnum(Status.values);
       Urdume.register<bool>((raw) => null, replace: true);

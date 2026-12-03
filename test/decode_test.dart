@@ -65,16 +65,22 @@ void main() {
       }
     });
 
+    test('invalid JSON keeps the source string as raw', () {
+      const String broken = '{"a": }';
+      expect(broken.decode.raw, broken);
+    });
+
     test(
-      'invalid JSON keeps the source string as raw and reports the offset',
+      'invalid JSON reports the offset',
       () {
-        const String broken = '{"a": }';
-        expect(broken.decode.raw, broken);
         expect(
-          () => broken.decode.required,
+          () => '{"a": }'.decode.required,
           invalidJson(contains('(offset 6)')),
         );
       },
+      // Compiled to JavaScript, `jsonDecode` is the engine's `JSON.parse`,
+      // which gives its own text and no offset.
+      testOn: '!js',
     );
 
     test('each access decodes again, so results are independent', () {

@@ -204,7 +204,7 @@ void main() {
         UrdumeValue<DateTime>(-1000).required,
         DateTime.fromMillisecondsSinceEpoch(-1000, isUtc: true),
       );
-      expect(UrdumeValue<DateTime>(99999999999999999).orNull, isNull);
+      expect(UrdumeValue<DateTime>(100000000000000000).orNull, isNull);
 
       expect(data.get<Uri>('uri').orNull, Uri.parse('https://dart.dev/guides'));
       expect(data.get<Uri>('badUri').orNull, isNull);
