@@ -93,16 +93,20 @@ extension UrdumeDecode on String {
       return UrdumeValue<dynamic>(jsonDecode(this));
     } on FormatException catch (e) {
       final int? offset = e.offset;
-      // The reason is the platform's text, and JavaScript engines quote the
-      // source in it, so it is left out when values are redacted.
-      final String reason = Urdume.redactValues ? '' : ': ${e.message}';
       return UrdumeValue<dynamic>._failed(
         this,
         null,
         null,
         UrdumeException(
           '',
-          'invalid JSON$reason${offset == null ? '' : ' (offset $offset)'}',
+          // The reason is the platform's text, and JavaScript engines quote
+          // the source in it, so it is left out when values are redacted.
+          Urdume.redactValues
+              ? (offset == null
+                    ? 'invalid JSON'
+                    : 'invalid JSON (offset $offset)')
+              : 'invalid JSON: ${e.message}'
+                    '${offset == null ? '' : ' (offset $offset)'}',
         ),
       );
     }
