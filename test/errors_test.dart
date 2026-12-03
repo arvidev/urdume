@@ -110,6 +110,43 @@ void main() {
       );
     });
 
+    test('type names stay right across many different types', () {
+      // Names are remembered, up to a limit; going past it must not mix
+      // them up.
+      final List<String> messages = <String>[];
+      void fail<T>(int depth) {
+        if (depth > 0) return fail<List<T>>(depth - 1);
+        try {
+          UrdumeValue<T>('x').required;
+        } on UrdumeException catch (e) {
+          messages.add(e.message);
+        }
+      }
+
+      for (int round = 0; round < 2; round++) {
+        for (int depth = 1; depth <= 70; depth++) {
+          fail<int>(depth);
+        }
+      }
+      expect(messages, hasLength(140));
+      for (int i = 0; i < messages.length; i++) {
+        final int depth = i % 70 + 1;
+        final String name = '${'List<' * depth}int${'>' * depth}';
+        // Only List<int> has a converter; the deeper ones say so.
+        expect(
+          messages[i],
+          depth == 1
+              ? 'expected $name, got String `x`'
+              : 'expected $name, got String `x` '
+                    '(no converter registered for $name; see Urdume.register)',
+        );
+      }
+      expect(
+        () => UrdumeValue<int>('x').required,
+        fails('', 'expected int, got String `x`'),
+      );
+    });
+
     test('long raw values are shortened', () {
       final String long = 'x' * 500;
       expect(

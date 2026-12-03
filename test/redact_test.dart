@@ -104,6 +104,29 @@ void main() {
       ]);
     });
 
+    test('the source of invalid JSON', () {
+      // The reason comes from the platform, and JavaScript engines quote the
+      // source in it (V8: `"jane@example.com" is not valid JSON`).
+      for (final String body in <String>[
+        'jane@example.com',
+        '{"email": jane@example.com}',
+        '{"email": "jane@example.com", }',
+        '',
+      ]) {
+        final UrdumeValue<dynamic> root = body.decode;
+        for (final String message in <String>[
+          messageOf(() => root.required),
+          messageOf(() => root.get<String>('email').optional),
+        ]) {
+          expect(
+            message,
+            matches(RegExp(r'^invalid JSON( \(offset \d+\))?$')),
+            reason: body,
+          );
+        }
+      }
+    });
+
     test('the observer still gets the raw value', () {
       final List<UrdumeFailure> failures = <UrdumeFailure>[];
       Urdume.onFailure = failures.add;

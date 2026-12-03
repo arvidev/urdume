@@ -17,3 +17,21 @@ for about 200 ms per round, 5 rounds, and the table shows the median.
 "Plain Dart" is hand-written casting (`json['a']?['b'] as String?`): the
 floor, with none of the safety (wrong types throw `TypeError`, there are no
 conversions and no paths in errors).
+
+## Every operation
+
+`bin/operations.dart` measures urdume alone, one case per operation (73 in
+all): each terminal, each built-in conversion, dates, missing and invalid
+values, the ones that throw, navigation, lists and maps of 1000 elements and
+`decode`. Use it to compare two versions of the package: run it on each and
+put the two outputs side by side.
+
+```bash
+dart compile exe bin/operations.dart -o operations
+./operations            # every case, as name<TAB>nanoseconds
+./operations getPath    # only the cases whose name contains "getPath"
+```
+
+Run the whole list when comparing versions: a case measured alone can come
+out faster than the same case in the full run, so numbers from the two kinds
+of run do not compare.

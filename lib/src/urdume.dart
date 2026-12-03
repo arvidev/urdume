@@ -60,6 +60,10 @@ abstract final class Urdume {
   /// flutter build apk --dart-define=urdume.redactValues=true
   /// ```
   ///
+  /// An invalid JSON string (`.decode`) then reports only `invalid JSON` and
+  /// the offset: the platform's own reason is left out, because on the web it
+  /// quotes the source.
+  ///
   /// It only changes the text of messages. [UrdumeFailure.raw] still carries
   /// the raw value to your [onFailure] listener, which decides what to log.
   /// [reset] restores the build-time default (`false` unless defined).
@@ -204,6 +208,7 @@ abstract final class Urdume {
   /// Returns `true` if a converter for [T] was present and removed.
   static bool unregister<T>() {
     final bool removed = _registry.containsKey(T);
+    _lastType = null;
     _registry
       ..remove(T)
       ..remove(_typeOf<T?>())
@@ -218,6 +223,7 @@ abstract final class Urdume {
   ///
   /// Useful in `tearDown` to keep tests isolated.
   static void reset() {
+    _lastType = null;
     _registry
       ..clear()
       ..addAll(_builtIns());
@@ -252,6 +258,7 @@ void _put<T>(_Converter convert, {required bool replace}) {
 void _install<T>(Map<Type, _Entry> registry, _Converter convert) {
   final _Entry single = (convert: convert, explain: null);
   final _Entry list = (convert: _strictList<T>, explain: _explainList<T>);
+  _lastType = null;
   registry[T] = single;
   registry[_typeOf<T?>()] = single;
   registry[_typeOf<List<T>>()] = list;
@@ -262,18 +269,20 @@ void _install<T>(Map<Type, _Entry> registry, _Converter convert) {
 ///
 /// A value that already is a [T] is returned as is (except non-finite
 /// doubles for types with a converter, such as `double` and `num`).
+///
+/// One call per read. The loops that convert many values in a row use
+/// [convertHere] instead.
+@pragma('vm:never-inline')
 T? convert<T>(Object? raw) {
   if (raw == null) return null;
   if (raw case final T value) {
     // Checked only for doubles, so the common case costs no registry lookup.
-    if (raw is! double || raw.isFinite || !_registry.containsKey(T)) {
-      return value;
-    }
+    if (raw is! double || raw.isFinite || _entryOf(T) == null) return value;
     return null;
   }
-  final _Entry? entry = _registry[T];
+  final _Entry? entry = _entryOf(T);
   if (entry == null || (raw is double && !raw.isFinite)) return null;
-  // Inlined `quietly` + `attempt`: no closures on the conversion path.
+  // Inlined `quietly`: no closures on the conversion path.
   final Object? converted;
   _quiet++;
   try {
@@ -284,6 +293,38 @@ T? convert<T>(Object? raw) {
     _quiet--;
   }
   return converted is T ? converted : null;
+}
+
+/// [convert] for loops, inlined where it is called: a value that already has
+/// the right type costs a type check, with no call and no lookup. Anything
+/// else goes to [convert].
+@pragma('vm:prefer-inline')
+T? convertHere<T>(Object? raw) {
+  if (raw == null) return null;
+  if (raw case final T value) {
+    if (raw is! double || raw.isFinite) return value;
+  }
+  return convert<T>(raw);
+}
+
+/// The last type looked up in the registry, and its entry: converting many
+/// values of one type in a row (a list, the fields of a model) skips the map
+/// lookup. Cleared whenever the registry changes.
+Type? _lastType;
+_Entry? _lastEntry;
+
+/// The registry entry for [type], or `null` when it has no converter.
+@pragma('vm:prefer-inline')
+_Entry? _entryOf(Type type) {
+  if (identical(type, _lastType)) return _lastEntry;
+  return _lookUp(type);
+}
+
+@pragma('vm:never-inline')
+_Entry? _lookUp(Type type) {
+  final _Entry? entry = _registry[type];
+  _lastType = type;
+  return _lastEntry = entry;
 }
 
 /// How many [quietly] blocks are running.
@@ -338,10 +379,11 @@ UrdumeException _explain<T>(Object raw) {
 
 /// `expected T, got X `raw``, plus a hint when it helps.
 String mismatch<T>(Object raw) {
-  final String base = 'expected $T, got ${shown(raw)}';
+  final String type = nameOf(T);
+  final String base = 'expected $type, got ${shown(raw)}';
   if (raw is double && !raw.isFinite) return '$base (not a finite number)';
   if (raw is! T && !Urdume.canConvert<T>()) {
-    return '$base (no converter registered for $T; see Urdume.register)';
+    return '$base (no converter registered for $type; see Urdume.register)';
   }
   return base;
 }
@@ -353,30 +395,45 @@ String joinPath(String parent, String child) {
   return child.startsWith('[') ? '$parent$child' : '$parent.$child';
 }
 
-/// The last paths read with `getPath`, already split into steps.
+/// A path split into its steps: `String` keys and `int` indexes.
+final class Route {
+  const Route(this.steps);
+
+  final List<Object> steps;
+}
+
+/// The last paths read with `getPath`, already turned into routes.
 ///
 /// Paths are usually string literals, so a few entries cover a whole app.
-/// It is cleared when full, which bounds the memory to [_maxCachedPaths]
-/// small lists even when paths are built at runtime.
-final Map<String, List<Object>> _steps = <String, List<Object>>{};
-const int _maxCachedPaths = 64;
+/// It is cleared when full, which bounds the memory to [_maxCached] small
+/// lists even when paths are built at runtime.
+final Map<String, Object> _routes = <String, Object>{};
+const int _maxCached = 64;
 
-/// The last path given to [stepsOf] and its steps: reading the same literal
+/// The last path given to [routeOf] and its route: reading the same literal
 /// path in a loop skips even the map lookup.
 String _lastPath = '';
-List<Object> _lastSteps = const <Object>[];
+Object? _lastRoute;
 
-/// [parsePath], remembering the result for the next read of the same path.
-List<Object> stepsOf(String path) {
-  if (identical(path, _lastPath)) return _lastSteps;
-  List<Object>? steps = _steps[path];
-  if (steps == null) {
-    steps = parsePath(path);
-    if (_steps.length >= _maxCachedPaths) _steps.clear();
-    _steps[path] = steps;
+/// Where [path] leads, remembered for the next read of the same path:
+///
+/// * `null` for the empty path, which is the value itself;
+/// * a `String` for a path that is a single key, read like `get(key)`;
+/// * a [Route] for any other path.
+///
+/// Throws an [ArgumentError] for a malformed path, like [parsePath].
+Object? routeOf(String path) {
+  if (identical(path, _lastPath)) return _lastRoute;
+  Object? route = _routes[path];
+  if (route == null && path.isNotEmpty) {
+    final List<Object> steps = parsePath(path);
+    final Object first = steps[0];
+    route = steps.length == 1 && first is String ? first : Route(steps);
+    if (_routes.length >= _maxCached) _routes.clear();
+    _routes[path] = route;
   }
   _lastPath = path;
-  return _lastSteps = steps;
+  return _lastRoute = route;
 }
 
 const int _dot = 0x2E; // .
@@ -455,6 +512,20 @@ List<Object> parsePath(String path) {
   return steps;
 }
 
+/// The names of the types already shown in an error message.
+///
+/// Building the name of a type is slow, hundreds of nanoseconds, and the
+/// same few types fail over and over. Cleared when full, like [_routes].
+final Map<Type, String> _typeNames = <Type, String>{};
+
+/// The name of [type], as `'$type'` gives it.
+String nameOf(Type type) {
+  final String? known = _typeNames[type];
+  if (known != null) return known;
+  if (_typeNames.length >= _maxCached) _typeNames.clear();
+  return _typeNames[type] = type.toString();
+}
+
 const int _maxPreview = 60;
 
 /// [text], shortened so error messages stay readable.
@@ -465,22 +536,27 @@ String _shorten(String text) => text.length <= _maxPreview
 /// [raw] for an error message: its type and a preview of its value, or only
 /// its type when [Urdume.redactValues] is on.
 String shown(Object raw) => Urdume.redactValues
-    ? '${raw.runtimeType} (value hidden)'
-    : '${raw.runtimeType} `${_shorten(raw.toString())}`';
+    ? '${nameOf(raw.runtimeType)} (value hidden)'
+    : '${nameOf(raw.runtimeType)} `${_shorten(raw.toString())}`';
 
 /// An exception thrown by user code, for an error message. Its text may quote
 /// data, so only its type is shown when [Urdume.redactValues] is on.
 String thrown(Object error) =>
-    Urdume.redactValues ? '${error.runtimeType}' : '$error';
+    Urdume.redactValues ? nameOf(error.runtimeType) : '$error';
 
 /// The keys of a non-empty [map] for an error message: `"a", "b"`, or only
 /// how many there are when [Urdume.redactValues] is on.
 String keysOf(Map<dynamic, dynamic> map) {
   final int count = map.length;
   if (Urdume.redactValues) return count == 1 ? '1 key' : '$count keys';
-  return _shorten(
-    map.keys.map((key) => key is String ? '"$key"' : '$key').join(', '),
-  );
+  // Stops as soon as the preview is full, however many keys there are.
+  final StringBuffer keys = StringBuffer();
+  for (final Object? key in map.keys) {
+    if (keys.isNotEmpty) keys.write(', ');
+    keys.write(key is String ? '"$key"' : key);
+    if (keys.length > _maxPreview) break;
+  }
+  return _shorten(keys.toString());
 }
 
 /// What kind of JSON value [raw] is, in words: `a JSON object`, `a string`...
@@ -490,15 +566,25 @@ String kindOf(Object raw) => switch (raw) {
   String() => 'a string',
   num() => 'a number',
   bool() => 'a boolean',
-  _ => 'a ${raw.runtimeType}',
+  _ => 'a ${nameOf(raw.runtimeType)}',
 };
 
 /// All-or-nothing list: `null` if any item can't be converted.
 List<E>? _strictList<E>(Object raw) {
-  if (raw is! Iterable<Object?>) return null;
   final List<E> items = <E>[];
+  // Lists (what `jsonDecode` produces) are read by index, without an
+  // iterator.
+  if (raw is List<Object?>) {
+    for (int i = 0; i < raw.length; i++) {
+      final E? value = convertHere<E>(raw[i]);
+      if (value == null) return null;
+      items.add(value);
+    }
+    return items;
+  }
+  if (raw is! Iterable<Object?>) return null;
   for (final Object? item in raw) {
-    final E? value = convert<E>(item);
+    final E? value = convertHere<E>(item);
     if (value == null) return null;
     items.add(value);
   }
@@ -512,7 +598,9 @@ UrdumeException? _explainList<E>(Object raw) {
   for (final Object? item in raw) {
     if (convert<E>(item) == null) {
       final String at = '[$index]';
-      if (item == null) return UrdumeException(at, 'is null, expected $E');
+      if (item == null) {
+        return UrdumeException(at, 'is null, expected ${nameOf(E)}');
+      }
       final UrdumeException nested = explain<E>(item);
       return UrdumeException(
         joinPath(at, nested.path),
@@ -545,9 +633,208 @@ Map<String, Object?>? _toStringObjectMap(Map<dynamic, dynamic> map) {
   return result;
 }
 
-/// ISO 8601 first (the common case, handled by [DateTime.tryParse]), then the
-/// HTTP and e-mail formats.
-DateTime? _dateTime(String s) => DateTime.tryParse(s) ?? _httpDate(s);
+const int _dash = 0x2D; // -
+const int _plus = 0x2B; // +
+const int _colon = 0x3A; // :
+const int _comma = 0x2C; // ,
+const int _space = 0x20;
+
+/// ISO 8601 first (the common case), then the HTTP and e-mail formats.
+///
+/// Both have a fast reader for their usual shape ([_isoDate], [_fixDate]),
+/// which skips the regular expressions [DateTime.tryParse] and [_httpDate]
+/// are built on. Whatever the fast readers do not recognize takes the same
+/// route as before, so the result is the same for every string.
+DateTime? _dateTime(String s) {
+  if (s.isEmpty) return null;
+  // ISO 8601 starts with a digit or a sign; a name (weekday, month) cannot
+  // be ISO, so it goes straight to the HTTP formats.
+  final int first = s.codeUnitAt(0);
+  if (first ^ 0x30 > 9 && first != _plus && first != _dash) {
+    return _fixDate(s) ?? _httpDate(s);
+  }
+  return _isoDate(s) ?? DateTime.tryParse(s) ?? _httpDate(s);
+}
+
+/// The two digits at [i] and `i + 1` of [s] as a number, or `-1`.
+@pragma('vm:prefer-inline')
+int _twoDigits(String s, int i) {
+  final int tens = s.codeUnitAt(i) ^ 0x30;
+  final int ones = s.codeUnitAt(i + 1) ^ 0x30;
+  return tens <= 9 && ones <= 9 ? tens * 10 + ones : -1;
+}
+
+/// Reads the usual shapes of ISO 8601 without a regular expression:
+///
+/// ```text
+/// 2026-11-27
+/// 2026-11-27T10:00:00          (or a space instead of T)
+/// 2026-11-27T10:00:00.123456   (any number of digits; "," works too)
+/// ...followed by Z, +02:00, +0200 or +02
+/// ```
+///
+/// Returns exactly what [DateTime.tryParse] returns for these strings, and
+/// `null` for anything else (other valid shapes included), which the caller
+/// then hands to [DateTime.tryParse].
+DateTime? _isoDate(String s) {
+  final int length = s.length;
+  if (length < 10 || s.codeUnitAt(4) != _dash || s.codeUnitAt(7) != _dash) {
+    return null;
+  }
+  final int century = _twoDigits(s, 0);
+  final int yearOfCentury = _twoDigits(s, 2);
+  final int month = _twoDigits(s, 5);
+  final int day = _twoDigits(s, 8);
+  if (century < 0 || yearOfCentury < 0 || month < 0 || day < 0) return null;
+  final int year = century * 100 + yearOfCentury;
+  if (length == 10) return DateTime(year, month, day);
+
+  final int separator = s.codeUnitAt(10);
+  if (length < 19 ||
+      (separator != 0x54 /* T */ && separator != _space) ||
+      s.codeUnitAt(13) != _colon ||
+      s.codeUnitAt(16) != _colon) {
+    return null;
+  }
+  final int hour = _twoDigits(s, 11);
+  int minute = _twoDigits(s, 14);
+  final int second = _twoDigits(s, 17);
+  if (hour < 0 || minute < 0 || second < 0) return null;
+
+  // Fraction of a second: the first six digits are the microseconds, the
+  // rest is beyond DateTime's precision.
+  int i = 19;
+  int micros = 0;
+  if (i < length) {
+    final int mark = s.codeUnitAt(i);
+    if (mark == _dot || mark == _comma) {
+      final int start = ++i;
+      int scale = 100000;
+      while (i < length) {
+        final int digit = s.codeUnitAt(i) ^ 0x30;
+        if (digit > 9) break;
+        micros += digit * scale;
+        scale ~/= 10;
+        i++;
+      }
+      if (i == start) return null;
+    }
+  }
+  final int millisecond = micros ~/ 1000;
+  final int microsecond = micros % 1000;
+  if (i == length) {
+    return DateTime(
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second,
+      millisecond,
+      microsecond,
+    );
+  }
+
+  // Time zone: Z, or an offset, which moves the minutes like
+  // [DateTime.parse] does. One space may come before it.
+  if (s.codeUnitAt(i) == _space && i + 1 < length) i++;
+  final int zone = s.codeUnitAt(i);
+  if (zone == 0x5A /* Z */ || zone == 0x7A /* z */ ) {
+    if (i + 1 != length) return null;
+  } else if (zone == _plus || zone == _dash) {
+    if (i + 3 > length) return null;
+    final int zoneHours = _twoDigits(s, i + 1);
+    if (zoneHours < 0) return null;
+    i += 3;
+    int zoneMinutes = 0;
+    if (i < length) {
+      if (s.codeUnitAt(i) == _colon) i++;
+      if (i + 2 != length) return null;
+      zoneMinutes = _twoDigits(s, i);
+      if (zoneMinutes < 0) return null;
+    }
+    final int offset = zoneHours * 60 + zoneMinutes;
+    minute += zone == _dash ? offset : -offset;
+  } else {
+    return null;
+  }
+  return DateTime.utc(
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    second,
+    millisecond,
+    microsecond,
+  );
+}
+
+/// Reads the one format HTTP servers must send (RFC 9110 "IMF-fixdate"),
+/// without a regular expression:
+///
+/// ```text
+/// Sun, 06 Nov 1994 08:49:37 GMT
+/// ```
+///
+/// Returns `null` for anything else, which the caller hands to [_httpDate].
+DateTime? _fixDate(String s) {
+  if (s.length != 29 ||
+      s.codeUnitAt(3) != _comma ||
+      s.codeUnitAt(4) != _space ||
+      s.codeUnitAt(7) != _space ||
+      s.codeUnitAt(11) != _space ||
+      s.codeUnitAt(16) != _space ||
+      s.codeUnitAt(19) != _colon ||
+      s.codeUnitAt(22) != _colon ||
+      !s.endsWith(' GMT')) {
+    return null;
+  }
+  // The weekday is not checked against the date, only that it is a name.
+  for (int i = 0; i < 3; i++) {
+    final int letter = s.codeUnitAt(i) | 0x20;
+    if (letter < 0x61 || letter > 0x7A) return null;
+  }
+  final int day = _twoDigits(s, 5);
+  final int century = _twoDigits(s, 12);
+  final int yearOfCentury = _twoDigits(s, 14);
+  final int hour = _twoDigits(s, 17);
+  final int minute = _twoDigits(s, 20);
+  final int second = _twoDigits(s, 23);
+  if (day < 0 || century < 0 || yearOfCentury < 0) return null;
+  if (hour < 0 || minute < 0 || second < 0) return null;
+  // The month as its three letters in lower case, packed into one number.
+  // Anything beyond `z` is not a letter, and would not fit in its byte.
+  final int m1 = s.codeUnitAt(8) | 0x20;
+  final int m2 = s.codeUnitAt(9) | 0x20;
+  final int m3 = s.codeUnitAt(10) | 0x20;
+  if (m1 > 0x7A || m2 > 0x7A || m3 > 0x7A) return null;
+  final int month = switch (m1 << 16 | m2 << 8 | m3) {
+    0x6A616E => 1, // jan
+    0x666562 => 2, // feb
+    0x6D6172 => 3, // mar
+    0x617072 => 4, // apr
+    0x6D6179 => 5, // may
+    0x6A756E => 6, // jun
+    0x6A756C => 7, // jul
+    0x617567 => 8, // aug
+    0x736570 => 9, // sep
+    0x6F6374 => 10, // oct
+    0x6E6F76 => 11, // nov
+    0x646563 => 12, // dec
+    _ => 0,
+  };
+  if (month == 0 || hour > 23 || minute > 59 || second > 59) return null;
+  final DateTime time = DateTime.utc(
+    century * 100 + yearOfCentury,
+    month,
+    day,
+    hour,
+    minute,
+    second,
+  );
+  return time.day == day ? time : null;
+}
 
 /// RFC 1123 / RFC 2822 (`Wed, 21 Oct 2015 07:28:00 GMT`, the HTTP `Date`
 /// header, RSS `pubDate`, e-mail `Date`) and RFC 850
@@ -610,6 +897,10 @@ DateTime? _utc(
   return zone.startsWith('-') ? time.add(offset) : time.subtract(offset);
 }
 
+/// [num.tryParse], which tries an `int` first and then a `double`. No `int`
+/// has a decimal point, so with one the first try is skipped.
+num? _num(String s) => s.contains('.') ? double.tryParse(s) : num.tryParse(s);
+
 /// Largest absolute epoch in milliseconds that [DateTime] accepts.
 const int _maxEpochMilliseconds = 8640000000000000;
 
@@ -640,7 +931,7 @@ Map<Type, _Entry> _builtIns() {
   // Every num already is a num, so only strings reach this converter.
   put<num>(
     (raw) => switch (raw) {
-      final String s => switch (num.tryParse(s.trim())) {
+      final String s => switch (_num(s.trim())) {
         final num n when n.isFinite => n,
         _ => null,
       },

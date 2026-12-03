@@ -116,6 +116,36 @@ void main() {
       expect(message.length, lessThan(140));
     });
 
+    test('the keys shown are the first ones, however many there are', () {
+      String preview(Map<String, dynamic> map) {
+        final String all = map.keys.map((key) => '"$key"').join(', ');
+        return all.length <= 60 ? all : '${all.substring(0, 59)}…';
+      }
+
+      for (final int count in <int>[1, 2, 5, 6, 7, 8, 40, 5000]) {
+        final Map<String, dynamic> wide = {
+          for (int i = 0; i < count; i++) 'field_$i': i,
+        };
+        expect(
+          messageOf(() => wide.get<int>('x').required),
+          'is missing, expected int '
+          '(no key "x" in the object, which has ${preview(wide)})',
+          reason: '$count keys',
+        );
+      }
+      expect(
+        messageOf(
+          () => <dynamic, dynamic>{
+            1: 'a',
+            null: 'b',
+            'c': 3,
+          }.get<int>('x').required,
+        ),
+        'is missing, expected int '
+        '(no key "x" in the object, which has 1, null, "c")',
+      );
+    });
+
     test('an index out of range is missing, with the list size', () {
       expect(
         messageOf(() => data.getPath<String>('members[5].name').required),

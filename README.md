@@ -336,6 +336,9 @@ isolate (`compute`, `Isolate.run`):
 flutter build apk --dart-define=urdume.redactValues=true
 ```
 
+An invalid JSON string then reports only `invalid JSON` and the offset: the
+platform's own reason is left out, because on the web it quotes the source.
+
 It only changes the text of messages: your `Urdume.onFailure` listener still
 receives the raw value and decides what to log. `Urdume.reset()` restores
 the build-time default.
@@ -384,18 +387,20 @@ Reading the same decoded JSON in the three styles, compiled to native code
 
 | Read | Plain Dart | urdume | deep_pick 1.4.0 | urdume vs deep_pick |
 |---|---:|---:|---:|---:|
-| int field | 7 ns | 13 ns | 32 ns | 2.4x faster |
-| `"42"` -> int | 10 ns | 27 ns | 35 ns | 1.3x faster |
-| 3 levels deep (`owner.address.city`) | 23 ns | 43 ns | 55 ns | 1.3x faster |
-| missing, 3 levels -> null | 11 ns | 28 ns | 50 ns | 1.8x faster |
-| ISO date -> `DateTime` | 550 ns | 578 ns | 1690 ns | 2.9x faster |
-| list of 1000 ints (half are strings) | 7.5 µs | 18.5 µs | 43.7 µs | 2.4x faster |
-| list of 1000 models | 19.1 µs | 49.9 µs | 143.8 µs | 2.9x faster |
-| map of 1000 entries -> `Map<String, int>` | 26.6 µs | 34.5 µs | 106.3 µs | 3.1x faster |
-| `required` on a missing value (throws) | 1.7 µs | 1.7 µs | 4.0 µs | 2.3x faster |
+| int field | 7 ns | 10 ns | 31 ns | 3.2x faster |
+| `"42"` -> int | 11 ns | 21 ns | 36 ns | 1.7x faster |
+| 3 levels deep (`owner.address.city`) | 23 ns | 36 ns | 55 ns | 1.6x faster |
+| missing, 3 levels -> null | 12 ns | 22 ns | 51 ns | 2.3x faster |
+| ISO date -> `DateTime` | 550 ns | 52 ns | 1706 ns | 32.8x faster |
+| list of 1000 ints (half are strings) | 8.4 µs | 14.6 µs | 43.6 µs | 3.0x faster |
+| list of 1000 models | 19.0 µs | 33.8 µs | 149.8 µs | 4.4x faster |
+| map of 1000 entries -> `Map<String, int>` | 25.7 µs | 26.1 µs | 103.1 µs | 3.9x faster |
+| `required` on a missing value (throws) | 1.7 µs | 1.6 µs | 4.0 µs | 2.6x faster |
 
 "Plain Dart" is hand-written casting (`json['owner']?['address']?['city'] as String?`):
-the floor, with none of the safety. The code is in
+the floor, with none of the safety. The date row is the exception: plain
+Dart there is `DateTime.parse`, which matches a regular expression, and
+urdume reads the usual shapes straight from the characters. The code is in
 [`benchmark/`](https://github.com/arvidev/urdume/tree/main/benchmark); run it
 on your machine with:
 
@@ -404,15 +409,29 @@ cd benchmark && dart pub get
 dart compile exe bin/compare.dart -o compare && ./compare
 ```
 
+`bin/operations.dart`, in the same folder, measures every operation of the
+package on its own (73 cases), to compare one version of urdume with
+another.
+
 What keeps it fast:
 
 - No dependencies, so it adds nothing to your dependency tree.
 - `UrdumeValue` is an
-  [extension type](https://dart.dev/language/extension-types) over a record:
-  each read costs one small allocation and no wrapper class.
+  [extension type](https://dart.dev/language/extension-types) over a record,
+  with no wrapper class. A read used right away
+  (`json.get<int>('age').or(0)`) is compiled in place, and the compiler
+  can then drop the record too, so nothing is allocated.
 - Values that already have the right type are returned as they are, without
   copying or looking anything up. Conversions are a single map lookup by
-  type.
+  type, and converting the same type again skips even that.
+- ISO 8601 dates in their usual shapes (`2024-05-01T10:30:00Z`, fractions,
+  offsets, date only) and the standard HTTP date are read straight from the
+  characters. With a time zone that is about 10x faster than
+  `DateTime.parse`; without one about 2x, because Dart still has to look up
+  the local offset. Every other shape goes through `DateTime.parse`, with
+  the same result.
+- `items`, `entries` and `mapOf` convert each element inside the loop; a
+  value per element is only built when you pass a reader.
 - Paths (`owner.address.city`) and detailed error messages are only built
   when `required` or `optional` actually throw, a listener asks for them, or
   you read `.path`, so the happy path pays nothing for them.
@@ -423,6 +442,12 @@ What keeps it fast:
 
 `.decode` decodes the string each time you access it, so keep the root in a
 variable when you read more than one field.
+
+Compiling reads in place costs code size. On arm64, in a release build, a
+read takes about 180 bytes of the app, the same as the hand-written cast;
+in urdume 1.1.0 and in deep_pick, which call a function instead, it takes
+about 110. An app with 1,000 reads carries about 70 KB more than with
+urdume 1.1.0.
 
 ## Coming from deep_pick
 

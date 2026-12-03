@@ -310,6 +310,26 @@ void main() {
       expect(as<List<int>>(<String, dynamic>{}), isNull);
     });
 
+    test('any iterable converts, not only lists', () {
+      expect(as<List<int>>(<Object?>{1, '2', 3.9}), [1, 2, 3]);
+      expect(as<List<int>>(<int>[1, 2].map((i) => '${i * 2}')), [2, 4]);
+      expect(as<List<String>>(const <Object?>{}), isEmpty);
+      expect(as<List<int>>(<Object?>{1, 'x'}), isNull);
+      expect(as<List<int>>(<Object?>{1, null}), isNull);
+      expect(
+        () => UrdumeValue<List<int>>(<Object?>{1, 'x'}).required,
+        throwsA(
+          isA<UrdumeException>()
+              .having((e) => e.path, 'path', '[1]')
+              .having(
+                (e) => e.message,
+                'message',
+                'expected int, got String `x`',
+              ),
+        ),
+      );
+    });
+
     test('nullable list types work too', () {
       expect(as<List<int>?>(<dynamic>['1']), [1]);
       expect(UrdumeValue<List<int>?>(null).required, isNull);

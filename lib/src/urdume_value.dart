@@ -19,8 +19,17 @@ extension UrdumeGet on Map<dynamic, dynamic> {
   /// Same as `UrdumeValue(this).get<T>(key)`, without wrapping the map
   /// first. Never throws; finish the chain with a terminal such as `orNull`,
   /// `or`, or `required`.
-  UrdumeValue<T> get<T>(String key) =>
-      UrdumeValue<T>._child(_read(this, key), key, this);
+  @pragma('vm:prefer-inline')
+  UrdumeValue<T> get<T>(String key) {
+    final Object? raw = _readMap(this, key);
+    return UrdumeValue<T>._((
+      raw: raw,
+      value: raw == null ? null : convert<T>(raw),
+      key: key,
+      parent: this,
+      error: null,
+    ));
+  }
 
   /// The value at the first key in [keys] that converts to [T].
   ///
@@ -39,10 +48,18 @@ extension UrdumeGet on Map<dynamic, dynamic> {
   /// ```dart
   /// data.getPath<String>('owner.address.city').orNull;
   /// ```
+  @pragma('vm:never-inline')
   UrdumeValue<T> getPath<T>(String path) {
-    final List<Object> steps = stepsOf(path);
-    if (steps.isEmpty) return UrdumeValue<T>(this);
-    return _walk<T>(this, this, steps);
+    final Object? route = routeOf(path);
+    final Object? raw = _follow(this, route);
+    return UrdumeValue<T>._((
+      raw: raw,
+      value: convertHere<T>(raw),
+      key: route,
+      // The empty path is the map itself, a root with no parent.
+      parent: route == null ? null : this,
+      error: null,
+    ));
   }
 }
 
@@ -59,6 +76,10 @@ extension UrdumeDecode on String {
   /// [UrdumeException] saying `invalid JSON`. Every value read from it
   /// (with `get`, `at`, ...) carries that same error.
   ///
+  /// The reason after `invalid JSON` is the platform's own text, and
+  /// JavaScript engines quote the source in it. With `Urdume.redactValues`
+  /// on, the message keeps only the offset, when the platform gives one.
+  ///
   /// Each access decodes the string again, so keep the result in a variable
   /// when you read more than one field:
   ///
@@ -72,14 +93,16 @@ extension UrdumeDecode on String {
       return UrdumeValue<dynamic>(jsonDecode(this));
     } on FormatException catch (e) {
       final int? offset = e.offset;
+      // The reason is the platform's text, and JavaScript engines quote the
+      // source in it, so it is left out when values are redacted.
+      final String reason = Urdume.redactValues ? '' : ': ${e.message}';
       return UrdumeValue<dynamic>._failed(
         this,
         null,
         null,
         UrdumeException(
           '',
-          'invalid JSON: ${e.message}'
-              '${offset == null ? '' : ' (offset $offset)'}',
+          'invalid JSON$reason${offset == null ? '' : ' (offset $offset)'}',
         ),
       );
     }
@@ -108,6 +131,13 @@ typedef _State<T> = ({
 // * a `_State`, the state of the value it was read from;
 // * a `_Trail`, an intermediate step of a `getPath`, never materialized;
 // * a raw `Map`, the root when reading with `map.get` (no wrapper needed).
+//
+// A value's `key` field holds what it was read with: a `String` key, an
+// `int` index or, for a `getPath`, the whole [Route]. In that last case the
+// value's key is the last step and its parent is the `_Trail` of the steps
+// before it, built on demand by [_lastKey] and [_nodeAbove], so that
+// reading a path allocates nothing for them.
+//
 // Only the error path walks nodes, to build a path or explain a miss.
 
 /// The steps `steps[0..end]` of a `getPath` that started at [base].
@@ -135,9 +165,20 @@ final class _Trail {
   }
 }
 
+/// The key a value was read with, given its `key` field: for a [Route], its
+/// last step.
+Object? _lastKey(Object? key) => key is Route ? key.steps.last : key;
+
+/// The node a value was read from, given its `key` and `parent` fields: for
+/// a [Route], the trail of the steps before the last one.
+Object? _nodeAbove(Object? key, Object? parent) =>
+    key is Route && key.steps.length > 1
+    ? _Trail(parent!, key.steps, key.steps.length - 2)
+    : parent;
+
 /// The last step that reached [node] (`null` at the root).
 Object? _keyOf(Object node) => switch (node) {
-  final _State<Object?> state => state.key,
+  final _State<Object?> state => _lastKey(state.key),
   final _Trail trail => trail.steps[trail.end],
   _ => null,
 };
@@ -151,7 +192,7 @@ Object? _rawOf(Object node) => switch (node) {
 
 /// The node [node] was read from (`null` at the root).
 Object? _parentOf(Object node) => switch (node) {
-  final _State<Object?> state => state.parent,
+  final _State<Object?> state => _nodeAbove(state.key, state.parent),
   final _Trail trail => trail.parent,
   _ => null,
 };
@@ -177,6 +218,21 @@ Object? _read(Object? raw, String key) {
   }
 }
 
+/// [_read] for a value already known to be a map.
+Object? _readMap(Map<dynamic, dynamic> map, String key) {
+  try {
+    return map[key];
+  } on Exception {
+    return null;
+  }
+}
+
+/// The item at [index] when [raw] is a list that has it, otherwise `null`.
+Object? _readAt(Object? raw, int index) =>
+    raw is List<dynamic> && index >= 0 && index < raw.length
+    ? raw[index]
+    : null;
+
 /// The value at `steps[0..end]` inside [raw], or `null` when the path
 /// cannot be followed. One `try` for the whole walk keeps each step cheap.
 Object? _steps(Object? raw, List<Object> steps, int end) {
@@ -195,20 +251,13 @@ Object? _steps(Object? raw, List<Object> steps, int end) {
   }
 }
 
-/// Reads [steps] (never empty) from [raw], the raw value of [node], building
-/// only the final value: the steps in between are walked on the raw JSON.
-UrdumeValue<R> _walk<R>(
-  Object node,
-  Object? raw,
-  List<Object> steps, [
-  UrdumeException? error,
-]) {
-  final int last = steps.length - 1;
-  final Object parent = last == 0 ? node : _Trail(node, steps, last - 1);
-  if (error != null) {
-    return UrdumeValue<R>._failed(null, steps[last], parent, error);
-  }
-  return UrdumeValue<R>._child(_steps(raw, steps, last), steps[last], parent);
+/// The value [route] (see [routeOf]) leads to inside [raw], or `null` when
+/// it cannot be followed. Only the final value is built: the steps in
+/// between are walked on the raw JSON.
+Object? _follow(Object? raw, Object? route) {
+  if (route is String) return _read(raw, route);
+  if (route is Route) return _steps(raw, route.steps, route.steps.length - 1);
+  return raw;
 }
 
 /// Why the value at [key] under [parent] is missing: the first step of its
@@ -297,10 +346,11 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
       ));
 
   /// A value read at [key] from the [parent] state.
+  @pragma('vm:prefer-inline')
   UrdumeValue._child(Object? raw, Object? key, Object? parent)
     : this._((
         raw: raw,
-        value: convert<T>(raw),
+        value: convertHere<T>(raw),
         key: key,
         parent: parent,
         error: null,
@@ -323,10 +373,18 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   /// ```dart
   /// data.get<String>('nickname').orNull; // String?
   /// ```
+  @pragma('vm:prefer-inline')
   T? get orNull {
     final T? value = _state.value;
-    if (value == null && Urdume.onFailure != null && _isInvalid) {
-      _report(UrdumeOperation.orNull, _error);
+    if (value == null && (_state.raw != null || _state.error != null)) {
+      _reportInvalid<T>(
+        _state.raw,
+        _state.key,
+        _state.parent,
+        _state.error,
+        UrdumeOperation.orNull,
+        null,
+      );
     }
     return value;
   }
@@ -336,11 +394,19 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   /// ```dart
   /// data.get<int>('age').or(0);
   /// ```
+  @pragma('vm:prefer-inline')
   T or(T fallback) {
     final T? value = _state.value;
     if (value != null) return value;
-    if (Urdume.onFailure != null && _isInvalid) {
-      _report(UrdumeOperation.or, _error, fallback);
+    if (_state.raw != null || _state.error != null) {
+      _reportInvalid<T>(
+        _state.raw,
+        _state.key,
+        _state.parent,
+        _state.error,
+        UrdumeOperation.or,
+        fallback,
+      );
     }
     return fallback;
   }
@@ -353,12 +419,20 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   /// ```dart
   /// data.get<DateTime>('createdAt').orElse(DateTime.now);
   /// ```
+  @pragma('vm:prefer-inline')
   T orElse(T Function() fallback) {
     final T? value = _state.value;
     if (value != null) return value;
     final T computed = fallback();
-    if (Urdume.onFailure != null && _isInvalid) {
-      _report(UrdumeOperation.orElse, _error, computed);
+    if (_state.raw != null || _state.error != null) {
+      _reportInvalid<T>(
+        _state.raw,
+        _state.key,
+        _state.parent,
+        _state.error,
+        UrdumeOperation.orElse,
+        computed,
+      );
     }
     return computed;
   }
@@ -377,17 +451,15 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   ///
   /// For a missing value, the exception says where the path stopped and
   /// carries a [UrdumeException.hint] pointing to the lenient terminals.
+  @pragma('vm:prefer-inline')
   T get required {
     if (_state.value case final value?) return value;
-    final bool invalid = _isInvalid;
-    if (!invalid && null is T) return null as T;
-    final UrdumeException error = invalid
-        ? _error()
-        : _failure(hint: _absentHint);
-    if (Urdume.onFailure != null) {
-      _report(UrdumeOperation.required, () => error);
-    }
-    throw error;
+    return _requiredWithoutValue<T>(
+      _state.raw,
+      _state.key,
+      _state.parent,
+      _state.error,
+    );
   }
 
   /// For optional fields that must be right when they show up: `null` when
@@ -400,14 +472,11 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   ///
   /// It also throws when the value comes from a source that failed, such as
   /// invalid JSON or a [where] that rejected the parent.
+  @pragma('vm:prefer-inline')
   T? get optional {
     if (_state.value case final value?) return value;
-    if (!_isInvalid) return null;
-    final UrdumeException error = _error();
-    if (Urdume.onFailure != null) {
-      _report(UrdumeOperation.optional, () => error);
-    }
-    throw error;
+    if (_state.raw == null && _state.error == null) return null;
+    _throwInvalid<T>(_state.raw, _state.key, _state.parent, _state.error);
   }
 
   /// The raw value as it came from the JSON, before any conversion.
@@ -418,11 +487,12 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   /// Where this value came from, e.g. `user.addresses[0].zip`.
   ///
   /// Empty for the root value.
-  String get path => _pathOf(_state.key, _state.parent);
+  String get path =>
+      _pathOf(_lastKey(_state.key), _nodeAbove(_state.key, _state.parent));
 
   /// The last step of [path]: the `String` key passed to [get], the `int`
   /// index passed to [at], or `null` for the root value.
-  Object? get key => _state.key;
+  Object? get key => _lastKey(_state.key);
 
   // ── Navigating ──────────────────────────────────────────────────────────
 
@@ -435,11 +505,19 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   /// ```
   ///
   /// Missing when this value is not a `Map` or has no [key].
+  @pragma('vm:prefer-inline')
   UrdumeValue<R> get<R>(String key) {
-    if (_state.error case final UrdumeException error) {
-      return UrdumeValue<R>._failed(null, key, _state, error);
-    }
-    return UrdumeValue<R>._child(_read(_state.raw, key), key, _state);
+    // One record on both branches, so the compiler can drop it when the
+    // value is read right away.
+    final UrdumeException? error = _state.error;
+    final Object? raw = error == null ? _read(_state.raw, key) : null;
+    return UrdumeValue<R>._((
+      raw: raw,
+      value: raw == null ? null : convert<R>(raw),
+      key: key,
+      parent: _state,
+      error: error,
+    ));
   }
 
   /// The value at the first key in [keys] that converts to [R].
@@ -460,15 +538,38 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
       }
       return UrdumeValue<R>._child(null, _state.key, _state.parent);
     }
-    UrdumeValue<R>? firstPresent;
-    UrdumeValue<R>? first;
-    for (final String key in keys) {
-      final UrdumeValue<R> candidate = get<R>(key);
-      if (candidate._state.value != null) return candidate;
-      first ??= candidate;
-      if (candidate.raw != null) firstPresent ??= candidate;
+    // Only the chosen key becomes a value: the first that converts, else
+    // the first that is present, else the first.
+    final UrdumeException? error = _state.error;
+    final Object? source = _state.raw;
+    String chosen = keys[0];
+    Object? chosenRaw;
+    for (int i = 0; i < keys.length; i++) {
+      final String key = keys[i];
+      final Object? raw = error == null ? _read(source, key) : null;
+      if (raw == null) continue;
+      final R? value = convertHere<R>(raw);
+      if (value != null) {
+        return UrdumeValue<R>._((
+          raw: raw,
+          value: value,
+          key: key,
+          parent: _state,
+          error: null,
+        ));
+      }
+      if (chosenRaw == null) {
+        chosen = key;
+        chosenRaw = raw;
+      }
     }
-    return firstPresent ?? first!;
+    return UrdumeValue<R>._((
+      raw: chosenRaw,
+      value: null,
+      key: chosen,
+      parent: _state,
+      error: error,
+    ));
   }
 
   /// The value at a whole [path] inside this one, converted to [R].
@@ -496,10 +597,22 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   /// A key that itself contains `.`, `[` or `]` can't be written in a path;
   /// use [get] for that step. A malformed path (`a..b`, `a[`, `a[x]`,
   /// `a[-1]`) is a programming error and throws an [ArgumentError].
+  @pragma('vm:never-inline')
   UrdumeValue<R> getPath<R>(String path) {
-    final List<Object> steps = stepsOf(path);
-    if (steps.isEmpty) return to<R>();
-    return _walk<R>(_state, _state.raw, steps, _state.error);
+    final Object? route = routeOf(path);
+    final UrdumeException? error = _state.error;
+    // The empty path is this value again, converted to [R] like `to<R>()`.
+    final bool here = route == null;
+    final Object? raw = error == null || here
+        ? _follow(_state.raw, route)
+        : null;
+    return UrdumeValue<R>._((
+      raw: raw,
+      value: error == null ? convertHere<R>(raw) : null,
+      key: here ? _state.key : route,
+      parent: here ? _state.parent : _state,
+      error: error,
+    ));
   }
 
   /// The item at [index] inside this list, converted to [R].
@@ -510,16 +623,17 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   ///
   /// Missing when this value is not a `List` or [index] is out of range
   /// (negative indexes are out of range too).
+  @pragma('vm:never-inline')
   UrdumeValue<R> at<R>(int index) {
-    if (_state.error case final UrdumeException error) {
-      return UrdumeValue<R>._failed(null, index, _state, error);
-    }
-    final Object? raw = switch (_state.raw) {
-      final List<dynamic> list when index >= 0 && index < list.length =>
-        list[index],
-      _ => null,
-    };
-    return UrdumeValue<R>._child(raw, index, _state);
+    final UrdumeException? error = _state.error;
+    final Object? raw = error == null ? _readAt(_state.raw, index) : null;
+    return UrdumeValue<R>._((
+      raw: raw,
+      value: convertHere<R>(raw),
+      key: index,
+      parent: _state,
+      error: error,
+    ));
   }
 
   // ── Transforming ────────────────────────────────────────────────────────
@@ -533,16 +647,17 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   /// ```
   ///
   /// It always reads the raw JSON, ignoring an earlier [parse].
+  @pragma('vm:never-inline')
   UrdumeValue<R> to<R>() {
-    if (_state.error case final UrdumeException error) {
-      return UrdumeValue<R>._failed(
-        _state.raw,
-        _state.key,
-        _state.parent,
-        error,
-      );
-    }
-    return UrdumeValue<R>._child(_state.raw, _state.key, _state.parent);
+    final UrdumeException? error = _state.error;
+    final Object? raw = _state.raw;
+    return UrdumeValue<R>._((
+      raw: raw,
+      value: error == null ? convertHere<R>(raw) : null,
+      key: _state.key,
+      parent: _state.parent,
+      error: error,
+    ));
   }
 
   /// Turns the converted value into an [R] with [parser].
@@ -575,7 +690,7 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
         error: null,
       ));
     }
-    return _invalid<R>('could not be parsed into $R');
+    return _invalid<R>('could not be parsed into ${nameOf(R)}');
   }
 
   /// Keeps the value only if it passes [test].
@@ -630,9 +745,26 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
     final Object? raw = _state.raw;
     if (raw is! List<dynamic>) return _notA<List<E>>('a JSON array');
     final List<E> result = <E>[];
-    for (int i = 0; i < raw.length; i++) {
-      final E? item = _element<E>(UrdumeOperation.items, raw[i], i, read);
-      if (item != null) result.add(item);
+    if (read == null) {
+      for (int i = 0; i < raw.length; i++) {
+        final Object? item = raw[i];
+        final E? value = convertHere<E>(item);
+        if (value != null) {
+          result.add(value);
+        } else if (Urdume.onFailure != null) {
+          _skipped<E>(UrdumeOperation.items, item, i);
+        }
+      }
+    } else {
+      for (int i = 0; i < raw.length; i++) {
+        final E? value = _readElement<E>(
+          UrdumeOperation.items,
+          raw[i],
+          i,
+          read,
+        );
+        if (value != null) result.add(value);
+      }
     }
     return UrdumeValue<List<E>>._((
       raw: raw,
@@ -675,17 +807,20 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
       return _notA<Map<String, V>>('a JSON object');
     }
     final Map<String, V> result = <String, V>{};
-    for (final MapEntry<dynamic, dynamic> entry in raw.entries) {
-      final Object? key = entry.key;
-      if (key is! String) continue;
-      final V? value = _element<V>(
-        UrdumeOperation.entries,
-        entry.value,
-        key,
-        read,
-      );
+    // `forEach` visits a map without allocating an entry for each key.
+    raw.forEach((Object? key, Object? item) {
+      if (key is! String) return;
+      final V? value;
+      if (read != null) {
+        value = _readElement<V>(UrdumeOperation.entries, item, key, read);
+      } else {
+        value = convertHere<V>(item);
+        if (value == null && Urdume.onFailure != null) {
+          _skipped<V>(UrdumeOperation.entries, item, key);
+        }
+      }
       if (value != null) result[key] = value;
-    }
+    });
     return UrdumeValue<Map<String, V>>._((
       raw: raw,
       value: result,
@@ -727,36 +862,25 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
     if (raw is! Map<dynamic, dynamic>) {
       return _notA<Map<K, V>>('a JSON object');
     }
-    final bool observed = Urdume.onFailure != null;
     final Map<K, V> result = <K, V>{};
-    for (final MapEntry<dynamic, dynamic> entry in raw.entries) {
-      final Object? key = entry.key;
-      if (key is! String) continue;
-      final K? converted = convert<K>(key);
+    raw.forEach((Object? key, Object? item) {
+      if (key is! String) return;
+      final K? converted = convertHere<K>(key);
       if (converted == null) {
-        if (observed) {
-          final String at = _pathOf(key, _state);
-          notify(
-            () => UrdumeFailure(
-              operation: UrdumeOperation.entries,
-              path: at,
-              key: key,
-              raw: entry.value,
-              type: K,
-              error: UrdumeException(at, 'skipped, the key is not a valid $K'),
-            ),
-          );
-        }
-        continue;
+        if (Urdume.onFailure != null) _skippedKey<K>(key, item);
+        return;
       }
-      final V? value = _element<V>(
-        UrdumeOperation.entries,
-        entry.value,
-        key,
-        read,
-      );
+      final V? value;
+      if (read != null) {
+        value = _readElement<V>(UrdumeOperation.entries, item, key, read);
+      } else {
+        value = convertHere<V>(item);
+        if (value == null && Urdume.onFailure != null) {
+          _skipped<V>(UrdumeOperation.entries, item, key);
+        }
+      }
       if (value != null) result[converted] = value;
-    }
+    });
     return UrdumeValue<Map<K, V>>._((
       raw: raw,
       value: result,
@@ -767,11 +891,6 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   }
 
   // ── Internals ───────────────────────────────────────────────────────────
-
-  /// Whether a terminal should treat this value as a failure: present but
-  /// not converted, or coming from a failed source.
-  bool get _isInvalid =>
-      _state.value == null && (_state.error != null || _state.raw != null);
 
   /// The exception for this value: the inherited one, or a fresh
   /// explanation.
@@ -785,7 +904,7 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
     () => UrdumeFailure(
       operation: operation,
       path: path,
-      key: _state.key,
+      key: key,
       raw: _state.raw,
       type: T,
       error: error(),
@@ -793,38 +912,53 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
     ),
   );
 
-  /// Reads one element for [items] or [entries], reporting it when skipped.
-  ///
-  /// The element's path is only built when it is reported.
-  E? _element<E>(
+  /// Reports an element that `items`, `entries` or `mapOf` skipped because
+  /// it did not convert to [E].
+  void _skipped<E>(UrdumeOperation operation, Object? raw, Object key) =>
+      notify(
+        () => UrdumeFailure(
+          operation: operation,
+          path: _pathOf(key, _state),
+          key: key,
+          raw: raw,
+          type: E,
+          error: UrdumeValue<E>._child(raw, key, _state)._failure(),
+        ),
+      );
+
+  /// Reports an entry that `mapOf` skipped because its key did not convert
+  /// to [K].
+  void _skippedKey<K>(String key, Object? raw) {
+    final String at = _pathOf(key, _state);
+    notify(
+      () => UrdumeFailure(
+        operation: UrdumeOperation.entries,
+        path: at,
+        key: key,
+        raw: raw,
+        type: K,
+        error: UrdumeException(
+          at,
+          'skipped, the key is not a valid ${nameOf(K)}',
+        ),
+      ),
+    );
+  }
+
+  /// One element of `items`, `entries` or `mapOf`, built by [read]. A reader
+  /// that throws an [Exception] or returns `null` skips the element.
+  E? _readElement<E>(
     UrdumeOperation operation,
     Object? raw,
     Object key,
-    E? Function(UrdumeValue<dynamic> element)? read,
+    E? Function(UrdumeValue<dynamic> element) read,
   ) {
-    final bool observed = Urdume.onFailure != null;
-    if (read == null) {
-      final E? value = convert<E>(raw);
-      if (value == null && observed) {
-        notify(
-          () => UrdumeFailure(
-            operation: operation,
-            path: _pathOf(key, _state),
-            key: key,
-            raw: raw,
-            type: E,
-            error: UrdumeValue<E>._child(raw, key, _state)._failure(),
-          ),
-        );
-      }
-      return value;
-    }
     final UrdumeValue<dynamic> element = UrdumeValue<dynamic>._child(
       raw,
       key,
       _state,
     );
-    if (!observed) {
+    if (Urdume.onFailure == null) {
       try {
         return read(element);
       } on Exception {
@@ -897,10 +1031,16 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   UrdumeException _failure({String? hint}) {
     final Object? raw = _state.raw;
     if (raw == null) {
-      final String? why = _whyMissing(_state.key, _state.parent);
+      final String? why = _whyMissing(
+        key,
+        _nodeAbove(_state.key, _state.parent),
+      );
+      final String type = nameOf(T);
       return UrdumeException(
         path,
-        why == null ? 'is null, expected $T' : 'is missing, expected $T ($why)',
+        why == null
+            ? 'is null, expected $type'
+            : 'is missing, expected $type ($why)',
         hint: hint,
       );
     }
@@ -916,6 +1056,78 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
 /// The [UrdumeException.hint] of `required` on a missing value.
 const String _absentHint =
     'use optional, orNull or or(...) if the value can be absent.';
+
+// ── What a terminal does when there is no value ───────────────────────────
+//
+// The terminals are inlined into each read and only check for a value. The
+// rest lives here, out of line, and takes the fields instead of the value:
+// the value itself then never leaves the read, so the compiler can drop its
+// allocation.
+
+/// The state of a value that did not convert, rebuilt from its fields.
+UrdumeValue<T> _valueless<T>(
+  Object? raw,
+  Object? key,
+  Object? parent,
+  UrdumeException? error,
+) => UrdumeValue<T>._((
+  raw: raw,
+  value: null,
+  key: key,
+  parent: parent,
+  error: error,
+));
+
+/// Reports an invalid value read with a fallback (`orNull`, `or`, `orElse`).
+@pragma('vm:never-inline')
+void _reportInvalid<T>(
+  Object? raw,
+  Object? key,
+  Object? parent,
+  UrdumeException? error,
+  UrdumeOperation operation,
+  Object? fallback,
+) {
+  if (Urdume.onFailure == null) return;
+  final UrdumeValue<T> value = _valueless<T>(raw, key, parent, error);
+  value._report(operation, value._error, fallback);
+}
+
+/// `required` without a value: `null` for a missing value of a nullable
+/// [T], otherwise throws.
+@pragma('vm:never-inline')
+T _requiredWithoutValue<T>(
+  Object? raw,
+  Object? key,
+  Object? parent,
+  UrdumeException? error,
+) {
+  if (raw != null || error != null) {
+    _throwInvalid<T>(raw, key, parent, error, UrdumeOperation.required);
+  }
+  if (null is T) return null as T;
+  final UrdumeValue<T> value = _valueless<T>(raw, key, parent, error);
+  final UrdumeException failure = value._failure(hint: _absentHint);
+  if (Urdume.onFailure != null) {
+    value._report(UrdumeOperation.required, () => failure);
+  }
+  throw failure;
+}
+
+/// Throws for an invalid value, read with `required` or `optional`.
+@pragma('vm:never-inline')
+Never _throwInvalid<T>(
+  Object? raw,
+  Object? key,
+  Object? parent,
+  UrdumeException? error, [
+  UrdumeOperation operation = UrdumeOperation.optional,
+]) {
+  final UrdumeValue<T> value = _valueless<T>(raw, key, parent, error);
+  final UrdumeException failure = value._error();
+  if (Urdume.onFailure != null) value._report(operation, () => failure);
+  throw failure;
+}
 
 /// Stricter reading of whole numbers.
 extension UrdumeOnlyInt on UrdumeValue<int> {
