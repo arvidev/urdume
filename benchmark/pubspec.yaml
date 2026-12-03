@@ -1,0 +1,14 @@
+name: urdume_benchmark
+description: Compares urdume with deep_pick and plain Dart. Not published.
+publish_to: none
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  deep_pick: ^1.4.0
+  urdume:
+    path: ..
+
+dev_dependencies:
+  lints: ^6.0.0

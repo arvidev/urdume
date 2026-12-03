@@ -10,3 +10,4 @@ pubspec.lock
 # Development-only files that consumers don't need.
 .fvmrc
 .github/
+benchmark/

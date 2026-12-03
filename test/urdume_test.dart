@@ -571,7 +571,7 @@ void main() {
               .having(
                 (e) => e.message,
                 'message',
-                'is missing or null, expected String',
+                startsWith('is missing, expected String (no key "name"'),
               ),
         ),
       );

@@ -1,1 +1,6 @@
 include: package:lints/recommended.yaml
+
+analyzer:
+  exclude:
+    # A separate package (it depends on deep_pick); analyzed on its own.
+    - benchmark/**

@@ -187,6 +187,67 @@ void main() {
       final DateTime now = DateTime.now();
       expect(as<DateTime>(now), same(now));
     });
+
+    test('accepts RFC 1123 / RFC 2822 dates (HTTP, RSS, e-mail) as UTC', () {
+      final DateTime expected = DateTime.utc(2015, 10, 21, 7, 28);
+      for (final String raw in <String>[
+        'Wed, 21 Oct 2015 07:28:00 GMT',
+        'Wed, 21 Oct 2015 07:28:00 UTC',
+        'Wed, 21 Oct 2015 07:28:00 UT',
+        'Wed, 21 Oct 2015 07:28:00 Z',
+        'Wed, 21 Oct 2015 07:28:00 +0000',
+        'Wed, 21 Oct 2015 07:28:00',
+        '21 Oct 2015 07:28:00 GMT',
+        'Wed, 21 Oct 2015 07:28 GMT',
+        'wed, 21 oct 2015 07:28:00 gmt'.replaceAll('gmt', 'GMT'),
+        ' Wed, 21 Oct 2015 07:28:00 GMT ',
+        'Wed, 21 Oct 15 07:28:00 GMT',
+        'Wed, 21 Oct 2015 09:28:00 +0200',
+        'Wed, 21 Oct 2015 03:58:00 -0330',
+      ]) {
+        expect(as<DateTime>(raw), expected, reason: raw);
+        expect(as<DateTime>(raw)!.isUtc, isTrue, reason: raw);
+      }
+      expect(
+        as<DateTime>('Tue, 1 Jul 2003 10:52:37 +0200'),
+        DateTime.utc(2003, 7, 1, 8, 52, 37),
+      );
+    });
+
+    test('accepts RFC 850 and asctime dates', () {
+      final DateTime expected = DateTime.utc(1994, 11, 6, 8, 49, 37);
+      expect(as<DateTime>('Sunday, 06-Nov-94 08:49:37 GMT'), expected);
+      expect(as<DateTime>('Sun Nov  6 08:49:37 1994'), expected);
+      expect(
+        as<DateTime>('Mon Nov 16 08:49:37 1994'),
+        DateTime.utc(1994, 11, 16, 8, 49, 37),
+      );
+    });
+
+    test('reads two-digit years like RFC 2822: 00-49 are 20xx', () {
+      expect(as<DateTime>('01 Jan 49 00:00 GMT')!.year, 2049);
+      expect(as<DateTime>('01 Jan 50 00:00 GMT')!.year, 1950);
+      expect(as<DateTime>('01 Jan 00 00:00 GMT')!.year, 2000);
+    });
+
+    test('rejects HTTP-like dates with fields out of range', () {
+      for (final String raw in <String>[
+        'Wed, 31 Feb 2015 07:28:00 GMT',
+        'Wed, 00 Oct 2015 07:28:00 GMT',
+        'Wed, 21 Foo 2015 07:28:00 GMT',
+        'Wed, 21 Oct 2015 24:00:00 GMT',
+        'Wed, 21 Oct 2015 07:60:00 GMT',
+        'Wed, 21 Oct 2015 07:28:60 GMT',
+        'Wed, 21 Oct 2015 07:28:00 +2400',
+        'Wed, 21 Oct 2015 07:28:00 +0060',
+        'Wed, 21 Oct 2015 07:28:00 EST',
+        'Wed, 21 Oct 215 07:28:00 GMT',
+        'Sun Nov  6 08:49:37',
+        'Sun Foo  6 08:49:37 1994',
+      ]) {
+        expect(as<DateTime>(raw), isNull, reason: raw);
+      }
+    });
   });
 
   group('Uri', () {

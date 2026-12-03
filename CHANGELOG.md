@@ -1,3 +1,42 @@
+## 1.1.0
+
+Faster reads, clearer and safer errors, more formats. Every read that
+worked before returns the same result. Two things do change: the wording of
+the "missing" error messages, and strings in the new date formats, which used
+to be invalid and now read as dates.
+
+### Added
+
+- `Urdume.redactValues` keeps JSON values out of error messages (types,
+  paths and counts stay), for logs and crash reporters that must not see
+  personal data. Also on at build time with
+  `--dart-define=urdume.redactValues=true`. The observer still receives the
+  raw value.
+- `UrdumeException.hint`: `required` on a missing value suggests `optional`,
+  `orNull` or `or(...)`; `toString` shows it on a second line.
+- `mapOf<K, V>()` reads a JSON object into a `Map<K, V>`, converting the keys
+  too (`Map<int, Shoe>`, `Map<Role, bool>`), with an optional reader.
+- `onlyInt` on `UrdumeValue<int>` rejects numbers with a fractional part
+  (`4.9`) instead of truncating them; `4`, `4.0` and `"4"` still read as `4`.
+- `DateTime` also reads RFC 1123 / RFC 2822 dates (HTTP `Date` header, RSS,
+  e-mail: `Wed, 21 Oct 2015 07:28:00 GMT`, numeric offsets), RFC 850 and
+  `asctime`, as UTC. ISO 8601 and epoch milliseconds work as before.
+- A benchmark against deep_pick and hand-written Dart, in `benchmark/`.
+
+### Changed
+
+- Missing values now say `is null` (the key holds JSON `null`) or
+  `is missing` plus where the path stopped: `(owner.address is null)`,
+  `(no key "email" in user, which has "name", "mail")`,
+  `(no index 5 in members, which has 3 items)`,
+  `(text is a string, not a JSON object)`. Before, both read
+  `is missing or null, expected T`.
+- `getPath` walks the raw JSON and builds only the final value, and the last
+  path read skips even the cache lookup; `map.get` no longer wraps the map
+  first. Compared with 1.0.1: a single field 20 -> 13 ns, a 3-level `getPath`
+  72 -> 43 ns, a missing 3-level path 60 -> 28 ns. Throwing on a missing
+  value costs more (1.2 -> 1.7 µs), to explain where the path stopped.
+
 ## 1.0.1
 
 Faster reads with less memory, with no change in behavior or API.

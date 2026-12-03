@@ -16,9 +16,11 @@ import 'urdume_failure.dart';
 extension UrdumeGet on Map<dynamic, dynamic> {
   /// The value at [key], converted to [T] when possible.
   ///
-  /// Shortcut for `UrdumeValue(this).get<T>(key)`. Never throws; finish the
-  /// chain with a terminal such as `orNull`, `or`, or `required`.
-  UrdumeValue<T> get<T>(String key) => UrdumeValue<dynamic>(this).get<T>(key);
+  /// Same as `UrdumeValue(this).get<T>(key)`, without wrapping the map
+  /// first. Never throws; finish the chain with a terminal such as `orNull`,
+  /// `or`, or `required`.
+  UrdumeValue<T> get<T>(String key) =>
+      UrdumeValue<T>._child(_read(this, key), key, this);
 
   /// The value at the first key in [keys] that converts to [T].
   ///
@@ -32,13 +34,16 @@ extension UrdumeGet on Map<dynamic, dynamic> {
 
   /// The value at a whole [path], converted to [T].
   ///
-  /// Shortcut for `UrdumeValue(this).getPath<T>(path)`:
+  /// Same as `UrdumeValue(this).getPath<T>(path)`:
   ///
   /// ```dart
   /// data.getPath<String>('owner.address.city').orNull;
   /// ```
-  UrdumeValue<T> getPath<T>(String path) =>
-      UrdumeValue<dynamic>(this).getPath<T>(path);
+  UrdumeValue<T> getPath<T>(String path) {
+    final List<Object> steps = stepsOf(path);
+    if (steps.isEmpty) return UrdumeValue<T>(this);
+    return _walk<T>(this, this, steps);
+  }
 }
 
 /// Decodes a JSON string straight into an [UrdumeValue].
@@ -97,13 +102,159 @@ typedef _State<T> = ({
   UrdumeException? error,
 });
 
+// ── Where a value came from ───────────────────────────────────────────────
+//
+// A value's parent is a "node", one of:
+// * a `_State`, the state of the value it was read from;
+// * a `_Trail`, an intermediate step of a `getPath`, never materialized;
+// * a raw `Map`, the root when reading with `map.get` (no wrapper needed).
+// Only the error path walks nodes, to build a path or explain a miss.
+
+/// The steps `steps[0..end]` of a `getPath` that started at [base].
+///
+/// Stands in for the intermediate values of the path, which are only built
+/// (here, on demand) when an error needs them.
+final class _Trail {
+  const _Trail(this.base, this.steps, this.end);
+
+  /// The node the path starts from.
+  final Object base;
+
+  /// The steps of the whole path.
+  final List<Object> steps;
+
+  /// The index of the last step this node covers.
+  final int end;
+
+  /// The node one step up.
+  Object get parent => end == 0 ? base : _Trail(base, steps, end - 1);
+
+  /// The raw value at this step, found by walking from [base] again.
+  Object? get raw {
+    return _steps(_rawOf(base), steps, end);
+  }
+}
+
+/// The last step that reached [node] (`null` at the root).
+Object? _keyOf(Object node) => switch (node) {
+  final _State<Object?> state => state.key,
+  final _Trail trail => trail.steps[trail.end],
+  _ => null,
+};
+
+/// The raw JSON value of [node].
+Object? _rawOf(Object node) => switch (node) {
+  final _State<Object?> state => state.raw,
+  final _Trail trail => trail.raw,
+  _ => node,
+};
+
+/// The node [node] was read from (`null` at the root).
+Object? _parentOf(Object node) => switch (node) {
+  final _State<Object?> state => state.parent,
+  final _Trail trail => trail.parent,
+  _ => null,
+};
+
 /// The path of a value whose last step is [key], read from [parent].
 String _pathOf(Object? key, Object? parent) {
   if (key == null) return '';
   // Only the root has no key, and every value with a key has a parent.
-  final _State<Object?> state = parent! as _State<Object?>;
-  final String base = _pathOf(state.key, state.parent);
+  final String base = _pathOf(_keyOf(parent!), _parentOf(parent));
   return key is int ? '$base[$key]' : joinPath(base, key as String);
+}
+
+/// The value at [key] inside [raw], or `null` when [raw] is not a map or has
+/// no such key.
+///
+/// A map whose `[]` throws an [Exception] counts as not having the key.
+Object? _read(Object? raw, String key) {
+  if (raw is! Map<dynamic, dynamic>) return null;
+  try {
+    return raw[key];
+  } on Exception {
+    return null;
+  }
+}
+
+/// The value at `steps[0..end]` inside [raw], or `null` when the path
+/// cannot be followed. One `try` for the whole walk keeps each step cheap.
+Object? _steps(Object? raw, List<Object> steps, int end) {
+  try {
+    for (int i = 0; i <= end && raw != null; i++) {
+      final Object step = steps[i];
+      if (step is int) {
+        raw = raw is List<dynamic> && step < raw.length ? raw[step] : null;
+      } else {
+        raw = raw is Map<dynamic, dynamic> ? raw[step] : null;
+      }
+    }
+    return raw;
+  } on Exception {
+    return null;
+  }
+}
+
+/// Reads [steps] (never empty) from [raw], the raw value of [node], building
+/// only the final value: the steps in between are walked on the raw JSON.
+UrdumeValue<R> _walk<R>(
+  Object node,
+  Object? raw,
+  List<Object> steps, [
+  UrdumeException? error,
+]) {
+  final int last = steps.length - 1;
+  final Object parent = last == 0 ? node : _Trail(node, steps, last - 1);
+  if (error != null) {
+    return UrdumeValue<R>._failed(null, steps[last], parent, error);
+  }
+  return UrdumeValue<R>._child(_steps(raw, steps, last), steps[last], parent);
+}
+
+/// Why the value at [key] under [parent] is missing: the first step of its
+/// path that could not be followed, and what was there instead.
+///
+/// Returns `null` when the value itself exists and holds JSON `null`.
+String? _whyMissing(Object? key, Object? parent) {
+  // Climb to the topmost missing step: the one whose parent exists.
+  bool self = true;
+  while (parent != null && _rawOf(parent) == null) {
+    key = _keyOf(parent);
+    parent = _parentOf(parent);
+    self = false;
+  }
+  if (parent == null) return self ? null : 'the root is null';
+  final Object container = _rawOf(parent)!;
+  final String path = _pathOf(_keyOf(parent), _parentOf(parent));
+  final String isNull = '${_pathOf(key, parent)} is null';
+  if (key is int) {
+    if (container is! List<dynamic>) {
+      return '${path.isEmpty ? 'the root' : path} is ${kindOf(container)}, '
+          'not a JSON array';
+    }
+    final int count = container.length;
+    if (key >= 0 && key < count) return self ? null : isNull;
+    final String list = path.isEmpty ? 'the list' : path;
+    return 'no index $key in $list, which '
+        '${switch (count) {
+          0 => 'is empty',
+          1 => 'has 1 item',
+          _ => 'has $count items',
+        }}';
+  }
+  final String name = key! as String;
+  if (container is! Map<dynamic, dynamic>) {
+    return '${path.isEmpty ? 'the root' : path} is ${kindOf(container)}, '
+        'not a JSON object';
+  }
+  final String where = path.isEmpty ? 'the object' : path;
+  try {
+    if (container.containsKey(name)) return self ? null : isNull;
+    return 'no key "$name" in $where, which '
+        '${container.isEmpty ? 'is empty' : 'has ${keysOf(container)}'}';
+  } on Exception {
+    return 'could not read the key "$name" from $where';
+  }
 }
 
 /// A value read from decoded JSON, already converted to [T] (or not).
@@ -223,10 +374,16 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   /// exception points at the nested field, e.g. `owner.name`. With a
   /// nullable [T], a missing value returns `null`, but an invalid one still
   /// throws.
+  ///
+  /// For a missing value, the exception says where the path stopped and
+  /// carries a [UrdumeException.hint] pointing to the lenient terminals.
   T get required {
     if (_state.value case final value?) return value;
-    if (!_isInvalid && null is T) return null as T;
-    final UrdumeException error = _error();
+    final bool invalid = _isInvalid;
+    if (!invalid && null is T) return null as T;
+    final UrdumeException error = invalid
+        ? _error()
+        : _failure(hint: _absentHint);
     if (Urdume.onFailure != null) {
       _report(UrdumeOperation.required, () => error);
     }
@@ -282,15 +439,7 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
     if (_state.error case final UrdumeException error) {
       return UrdumeValue<R>._failed(null, key, _state, error);
     }
-    Object? raw;
-    if (_state.raw case final Map<dynamic, dynamic> map) {
-      try {
-        raw = map[key];
-      } on Exception {
-        raw = null;
-      }
-    }
-    return UrdumeValue<R>._child(raw, key, _state);
+    return UrdumeValue<R>._child(_read(_state.raw, key), key, _state);
   }
 
   /// The value at the first key in [keys] that converts to [R].
@@ -340,24 +489,17 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
   /// throws while reading, and [path], [key] and errors are the same. An
   /// empty [path] reads this value again as [R], like [to].
   ///
+  /// It is also faster than the chain: the steps in between are walked on the
+  /// raw JSON, without building a value for each, and the parsed path is
+  /// cached, so a path written as a literal is split once.
+  ///
   /// A key that itself contains `.`, `[` or `]` can't be written in a path;
   /// use [get] for that step. A malformed path (`a..b`, `a[`, `a[x]`,
   /// `a[-1]`) is a programming error and throws an [ArgumentError].
   UrdumeValue<R> getPath<R>(String path) {
     final List<Object> steps = stepsOf(path);
     if (steps.isEmpty) return to<R>();
-    UrdumeValue<dynamic> current = to<dynamic>();
-    final int last = steps.length - 1;
-    for (int i = 0; i < last; i++) {
-      current = switch (steps[i]) {
-        final int index => current.at(index),
-        final step => current.get(step as String),
-      };
-    }
-    return switch (steps[last]) {
-      final int index => current.at<R>(index),
-      final step => current.get<R>(step as String),
-    };
+    return _walk<R>(_state, _state.raw, steps, _state.error);
   }
 
   /// The item at [index] inside this list, converted to [R].
@@ -553,6 +695,77 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
     ));
   }
 
+  /// Like [entries], but also converts each key to [K]: `Map<int, Shoe>`
+  /// from `{"421": {...}}`, `Map<Role, bool>` from `{"admin": true}`.
+  ///
+  /// Keys are converted like `get<K>` converts values, so the built-in
+  /// conversions and registered types and enums all work. Entries whose key
+  /// does not convert are skipped and reported to `Urdume.onFailure`, like
+  /// entries whose value fails (both as [UrdumeOperation.entries]).
+  ///
+  /// ```dart
+  /// // {"421": {"name": "Zoom"}, "532": {"name": "Boost"}}
+  /// data.get('shoes').mapOf<int, Shoe>().or(const {});
+  /// data.get('flags').mapOf<Role, bool>().required;
+  /// data.get('byId').mapOf<int, String>((v) => v.get<String>('name').orNull);
+  /// ```
+  ///
+  /// Only `String` keys are read (JSON keys always are). When two keys
+  /// convert to the same [K] (`"1"` and `" 1"`), the later entry wins.
+  UrdumeValue<Map<K, V>> mapOf<K, V>([
+    V? Function(UrdumeValue<dynamic> value)? read,
+  ]) {
+    if (_state.error case final UrdumeException error) {
+      return UrdumeValue<Map<K, V>>._failed(
+        _state.raw,
+        _state.key,
+        _state.parent,
+        error,
+      );
+    }
+    final Object? raw = _state.raw;
+    if (raw is! Map<dynamic, dynamic>) {
+      return _notA<Map<K, V>>('a JSON object');
+    }
+    final bool observed = Urdume.onFailure != null;
+    final Map<K, V> result = <K, V>{};
+    for (final MapEntry<dynamic, dynamic> entry in raw.entries) {
+      final Object? key = entry.key;
+      if (key is! String) continue;
+      final K? converted = convert<K>(key);
+      if (converted == null) {
+        if (observed) {
+          final String at = _pathOf(key, _state);
+          notify(
+            () => UrdumeFailure(
+              operation: UrdumeOperation.entries,
+              path: at,
+              key: key,
+              raw: entry.value,
+              type: K,
+              error: UrdumeException(at, 'skipped, the key is not a valid $K'),
+            ),
+          );
+        }
+        continue;
+      }
+      final V? value = _element<V>(
+        UrdumeOperation.entries,
+        entry.value,
+        key,
+        read,
+      );
+      if (value != null) result[converted] = value;
+    }
+    return UrdumeValue<Map<K, V>>._((
+      raw: raw,
+      value: result,
+      key: _state.key,
+      parent: _state.parent,
+      error: null,
+    ));
+  }
+
   // ── Internals ───────────────────────────────────────────────────────────
 
   /// Whether a terminal should treat this value as a failure: present but
@@ -625,7 +838,10 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
     } on UrdumeException catch (e) {
       error = e;
     } on Exception catch (e) {
-      error = UrdumeException(element.path, 'skipped, the reader threw $e');
+      error = UrdumeException(
+        element.path,
+        'skipped, the reader threw ${thrown(e)}',
+      );
     }
     if (value == null) {
       notify(
@@ -673,17 +889,55 @@ extension type const UrdumeValue<T>._(_State<T> _state) {
     if (raw == null) {
       return UrdumeValue<R>._child(null, _state.key, _state.parent);
     }
-    return _invalid<R>(
-      'expected $shape, got ${raw.runtimeType} `${preview(raw)}`',
-    );
+    return _invalid<R>('expected $shape, got ${shown(raw)}');
   }
 
-  UrdumeException _failure() {
+  /// Why this value could not be read as a [T]: missing (and where its path
+  /// stopped), JSON `null`, or the explanation of the failed conversion.
+  UrdumeException _failure({String? hint}) {
     final Object? raw = _state.raw;
     if (raw == null) {
-      return UrdumeException(path, 'is missing or null, expected $T');
+      final String? why = _whyMissing(_state.key, _state.parent);
+      return UrdumeException(
+        path,
+        why == null ? 'is null, expected $T' : 'is missing, expected $T ($why)',
+        hint: hint,
+      );
     }
     final UrdumeException nested = explain<T>(raw);
-    return UrdumeException(joinPath(path, nested.path), nested.message);
+    return UrdumeException(
+      joinPath(path, nested.path),
+      nested.message,
+      hint: nested.hint,
+    );
   }
+}
+
+/// The [UrdumeException.hint] of `required` on a missing value.
+const String _absentHint =
+    'use optional, orNull or or(...) if the value can be absent.';
+
+/// Stricter reading of whole numbers.
+extension UrdumeOnlyInt on UrdumeValue<int> {
+  /// Rejects numbers with a fractional part instead of truncating them.
+  ///
+  /// `get<int>` reads `4.9` as `4`, like `num.toInt()`. When losing the
+  /// decimals would be a bug (an amount in cents, a quantity, an id), add
+  /// `onlyInt`: `4.9` becomes invalid, while `4`, `4.0` and `"4"` still read
+  /// as `4`.
+  ///
+  /// ```dart
+  /// data.get<int>('quantity').onlyInt.required; // 4.9 throws
+  /// data.get<int>('quantity').onlyInt.or(0);    // 4.9 gives 0
+  /// ```
+  ///
+  /// `4.0` is accepted on purpose: on the web every JSON number is a
+  /// JavaScript double and `4.0` decodes exactly like `4`, so refusing it
+  /// would make the same JSON read differently per platform.
+  UrdumeValue<int> get onlyInt => switch (_state.raw) {
+    final double raw when _state.value != null && raw % 1 != 0 => _invalid<int>(
+      'expected int, got ${shown(raw)} (has a fractional part)',
+    ),
+    _ => this,
+  };
 }

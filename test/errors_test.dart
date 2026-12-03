@@ -76,11 +76,15 @@ void main() {
     test('missing values name the expected type', () {
       expect(
         () => <String, dynamic>{}.get<int>('age').required,
-        fails('age', 'is missing or null, expected int'),
+        fails(
+          'age',
+          'is missing, expected int (no key "age" in the object, '
+              'which is empty)',
+        ),
       );
       expect(
         () => <String, dynamic>{'age': null}.get<int>('age').required,
-        fails('age', 'is missing or null, expected int'),
+        fails('age', 'is null, expected int'),
       );
     });
 
@@ -158,7 +162,11 @@ void main() {
       };
       expect(
         () => data.get<User>('owner').required,
-        fails('owner.name', 'is missing or null, expected String'),
+        fails(
+          'owner.name',
+          'is missing, expected String (no key "name" in the object, '
+              'which has "role")',
+        ),
       );
       expect(
         () => data.get<User>('owner').optional,
@@ -179,7 +187,7 @@ void main() {
       };
       expect(
         () => data.get<Team>('team').required,
-        fails('team.members[2].name', 'is missing or null, expected String'),
+        fails('team.members[2].name', 'is missing, expected String'),
       );
     });
 
@@ -199,7 +207,7 @@ void main() {
       );
       expect(
         () => data.get<List<int>>('holes').required,
-        fails('holes[1]', 'is missing or null, expected int'),
+        fails('holes[1]', 'is null, expected int'),
       );
       expect(
         () => data.get<List<Role>>('roles').required,
@@ -340,11 +348,11 @@ void main() {
       expect(missing.where((n) => n > 0).optional, isNull);
       expect(
         () => missing.parse((n) => n * 2).required,
-        fails('n', 'is missing or null, expected int'),
+        fails('n', 'is missing, expected int'),
       );
       expect(
         () => missing.where((n) => n > 0).required,
-        fails('n', 'is missing or null, expected int'),
+        fails('n', 'is missing, expected int'),
       );
     });
 
