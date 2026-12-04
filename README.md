@@ -14,10 +14,8 @@ final age = root.get<int>('age').or(0);           // "42" works too
 final city = root.get('address').get<String>('city').orNull;
 ```
 
-- **Fast.** A field read costs about 9 ns, close to the 7 ns of an unsafe
-  hand-written cast ([benchmark](#performance)).
-- **Zero dependencies, zero code generation, no reflection.** Works in Dart
-  and Flutter, on every platform.
+- **No dependencies, no code generation, no reflection.** Tested on the
+  Dart VM, in JavaScript and in WebAssembly.
 - **One generic API.** `get<T>` plus five terminals, instead of a method per
   type and outcome.
 - **Nothing throws unless you ask for it.** You pick `orNull`, `or`,
@@ -51,9 +49,21 @@ or wrap any decoded value with `UrdumeValue(...)`:
 
 ```dart
 final root = body.decode;                          // String -> UrdumeValue
+final fromBytes = bodyBytes.staticDecode();        // UTF-8 bytes -> UrdumeValue
 final Map<String, dynamic> data = jsonDecode(body);
 data.get<int>('age');                              // Map -> UrdumeValue<int>
 UrdumeValue(jsonDecode(body)).at(0);               // List or primitive root
+```
+
+`body.staticDecode()` does the same as `body.decode`, as a method.
+
+For a large body, `decodeIsolated` decodes it in a separate isolate, so
+it doesn't block the UI. It takes a little longer in total (it starts an
+isolate), so keep `.decode` for small bodies. On the web, which has no
+isolates, it decodes on the current thread.
+
+```dart
+final root = await body.decodeIsolated();          // never throws, like .decode
 ```
 
 `get<T>` returns an `UrdumeValue<T>`: the raw value, its conversion to `T`
@@ -71,6 +81,21 @@ Use `orNull` when you don't care why a value is unusable, `optional` for
 fields that may be absent but must be right when they show up, and
 `required` for fields your code cannot work without.
 
+### Nullable types
+
+With `T?`, JSON `null` is a valid value. Only `required` tells it from an
+absent key (here `get<int?>`):
+
+| Terminal | Absent | JSON `null` | Valid | Invalid |
+|---|---|---|---|---|
+| `required` | throws | `null` | value | throws |
+| `optional` | `null` | `null` | value | throws |
+| `orNull` | `null` | `null` | value | `null` |
+
+The same holds for `get` with no type (`dynamic`) and `Object?`. Absent
+means the key or index is not there, or a step above it is missing or
+`null`.
+
 ## Navigating
 
 ```dart
@@ -78,6 +103,11 @@ data.get('user').get<String>('name').orNull;           // nested objects
 data.get('users').at(0).get<String>('name').orNull;    // list items
 data.getAny<String>(['first_name', 'firstName']).orNull; // inconsistent keys
 ```
+
+`getAny` picks the first key that holds a value, even one that does not
+convert (then `required` throws and `orNull` gives `null`). Else the first
+key that holds `null`. With none of them there, it is absent, and the error
+lists every key.
 
 Or read a whole path at once, in the same format error messages use:
 
@@ -92,17 +122,27 @@ data.get('user').getPath<int>('limits.daily').or(0); // relative to any value
 programming error and throws an `ArgumentError`. A key that itself contains
 `.`, `[` or `]` can't be written in a path: use `get` for that step.
 
+For short, call the map or the value itself: a single key reads like `get`
+and a path like `getPath`. The type goes on the last step:
+
+```dart
+data<String>('user.address.city').orNull;
+data('user')('address')<String>('city').orNull;
+data('users').at(0)<String>('name').orNull;
+```
+
 Navigation never throws: a missing key, an out-of-range index or a value of
 the wrong shape just reads as missing.
 
-Each value also exposes `raw` (the unconverted JSON), `path` and `key` (the
-last step of the path):
+Each value also exposes `raw` (the unconverted JSON), `path`, `key` (the
+last step of the path) and `isAbsent`:
 
 ```dart
 final age = data.get('user').get('age');
 age.raw;              // "30"
 age.path;             // "user.age"
 age.key;              // "age" (an int index after at, null at the root)
+age.isAbsent;         // false; true when the key is not there, not even as null
 age.to<int>().orNull; // 30, reads the same raw value as another type
 ```
 
@@ -110,20 +150,21 @@ age.to<int>().orNull; // 30, reads the same raw value as another type
 
 | Type | Accepts |
 |---|---|
-| `int` | `int`, finite `double` (truncated: `3.7 -> 3`, or rejected with [`onlyInt`](#whole-numbers-only)), integer `String` (trimmed) |
+| `int` | `int`, finite `double` in the 64-bit range (truncated: `3.7 -> 3`, or rejected with [`onlyInt`](#whole-numbers-only)), decimal integer `String` (trimmed) |
 | `double` | finite `num`, finite numeric `String` (trimmed) |
-| `num` | finite `num`, finite numeric `String` (trimmed) |
-| `bool` | `bool`, `"true"`/`"false"` (trimmed, any case), `1`/`0` |
+| `num` | finite `num`, finite decimal numeric `String` (trimmed) |
+| `BigInt` | `int`, whole finite `double`, decimal integer `String` (trimmed) |
+| `bool` | `bool`, `"true"`/`"false"` (trimmed, any case), `1`/`0`, `"1"`/`"0"` (trimmed) |
 | `String` | `String`, finite `num` |
-| `DateTime` | ISO-8601 `String`; RFC 1123 / RFC 2822 (HTTP `Date`, RSS, e-mail: `Wed, 21 Oct 2015 07:28:00 GMT`), RFC 850 and `asctime` strings (as UTC); epoch **milliseconds** `int` (as UTC). Strings are trimmed |
-| `Uri` | `String` (trimmed) |
+| `DateTime` | ISO-8601 `String` with every field in range (`2026-02-31` is invalid); RFC 1123 / RFC 2822 (HTTP `Date`, RSS, e-mail: `Wed, 21 Oct 2015 07:28:00 GMT`), RFC 850 and `asctime` strings (as UTC); epoch **milliseconds** `int` (as UTC). Strings are trimmed |
+| `Uri` | non-blank `String` (trimmed) |
 | `Map<String, dynamic>`, `Map<String, Object?>` | any `Map` with `String` keys |
-| `List<E>` | any list whose items all convert to `E` |
+| `List<E>`, `Map<K, V>` | any list or map whose items, keys and values all convert, nested at any depth ([more](#lists-and-maps)) |
+| `Set<E>` | any list whose items all convert; repeated items are kept once |
 
-Every type also works nullable (`int?`) and as a list (`List<int>`). A value
-that already is a `T` is always accepted, so `get<Object>` or
-`get<List<dynamic>>` simply return the raw value. `NaN` and infinities are
-never accepted as numbers.
+Every type also works nullable (`int?`). A value that already is a `T` is
+always accepted, so `get<Object>` or `get<List<dynamic>>` simply return the
+raw value. `NaN` and infinities are never accepted as numbers.
 
 If your API sends epoch **seconds**, say so with `parse`:
 
@@ -158,6 +199,20 @@ data.get('scores').entries<int>().or({});      // Map<String, int>, skips failin
 data.get('shoes').mapOf<int, Shoe>().or({});   // Map<int, Shoe>: keys converted too
 ```
 
+With a nullable type (`items<int?>()`, `entries<int?>()`,
+`get<List<int?>>`, and `dynamic`), `null` items and values are kept, not
+skipped.
+
+`get` reads lists and maps nested at any depth, built from the types it
+knows, with `?` at any level:
+
+```dart
+data.get<Map<String, List<User>>>('teams').orNull;
+data.get<List<List<int?>>>('grid').orNull;
+data.get<Map<int, Role>>('roles').orNull;      // keys converted too
+data.get<Set<String>>('tags').orNull;          // ["a", "b", "a"] -> {"a", "b"}
+```
+
 `mapOf<K, V>` converts the keys like `get<K>` converts values, so
 `{"421": {...}}` becomes `Map<int, Shoe>` and `{"admin": true}` becomes
 `Map<Role, bool>` with a registered enum.
@@ -185,7 +240,9 @@ data.get<String>('email').where((e) => e.contains('@')).orNull;
 
 When `parse` returns `null` or `where` rejects the value, it reads as
 invalid: `orNull` gives `null`, while `required` and `optional` throw
-`could not be parsed into R` or `failed validation`. Values read from a
+`could not be parsed into R` (with what it threw, if it threw) or
+`failed validation`. `where(test, reason: 'must be positive')` gives
+`failed validation: must be positive`. Values read from a
 rejected object are invalid too, so a filtered-out object never leaks its
 fields.
 
@@ -199,6 +256,7 @@ void main() {
   Urdume.registerEnum(Role.values);                        // "admin" -> Role.admin
   Urdume.registerEnum(Status.values, caseSensitive: false); // "ACTIVE" -> Status.active
   Urdume.registerEnum(Priority.values, by: (p) => p.code); // "P1" -> Priority.high
+  Urdume.registerEnum(Status.values, by: (s) => s.id);     // 1 or "1" -> Status.active
   Urdume.register<Money>((raw) => raw is int ? Money(raw) : null);
   runApp(const App());
 }
@@ -232,18 +290,48 @@ Some rules keep the registry predictable:
   *is* `int`, so registering it would replace the `int` converter. Read those
   with `parse`: `data.get<int>('price').parse(Cents.new)`.
 - **Register non-nullable types** (`Money`, not `Money?`). The nullable type
-  and the lists are covered for you.
-- **Two enum values with the same key throw an `ArgumentError`.**
+  and lists and maps of it are covered for you.
+- **Two enum values with the same key throw an `ArgumentError`.** A key
+  from `by` is a `String` or a number; a JSON number matches a number key
+  (`1` and `1.0` alike).
+- **`name:` sets the name messages use** for the type, in `register`,
+  `registerModel` and `registerEnum`.
 
 `Urdume.canConvert<T>()` tells you whether a type is known.
 `Urdume.unregister<T>()` removes one, and `Urdume.reset()` puts everything
-back (registrations, `onFailure` and `redactValues`), which keeps tests
-isolated:
+back (registrations, `onFailure`, `redactValues`, `redactKeys` and the
+context), which keeps tests isolated:
 
 ```dart
 setUp(() => Urdume.registerModel(User.fromJson));
 tearDown(Urdume.reset);
 ```
+
+## Context
+
+A short-lived place to keep a JSON and read it from anywhere, without
+passing it around:
+
+```dart
+final order = body.decodeInContext('order'); // decodes, stores, returns the root
+data.storeInContext('user');                 // stores a Map as it is
+
+Urdume.readContext<String>('order.currency').orNull; // key, then a path
+Urdume.readContext<int>('list[0]').orNull;           // index 0 of "list"
+Urdume.removeContext('order');
+Urdume.clearContext();
+```
+
+- By default a stored value is removed once the code that stored it
+  yields (the next `await`, or the end of the current synchronous run). Set
+  `Urdume.autoDisposeContext = false` to keep values until `removeContext`,
+  `clearContext` or `Urdume.reset()`.
+- Storing a key that is taken throws a `StateError`; pass
+  `forceReplace: true` to replace it. A key cannot contain `.`.
+- An unknown key reads as absent; `required` says
+  `no context named "order"`.
+- A value read with `readContext` has a path that starts with the key
+  (`order.currency`), in errors too.
 
 ## Errors
 
@@ -272,45 +360,76 @@ The hint is a second line, added when `required` reads a missing value.
 - **A failure follows the chain.** If the JSON is invalid, every value read
   from it reports `invalid JSON`, never a misleading "is missing".
 - **Long values are shortened**, so large payloads don't flood your logs.
-- **On the web, release builds minify the names of your classes**, so a
-  message reads `expected minified:U` instead of `expected Money`. Core
-  types (`int`, `List<String>`) keep their names.
+- **On the web, release builds minify class names.** Built-in types
+  (`int`, `List<String>`, `DateTime`) and JSON values (`String`, `List`,
+  `Map`) keep their names on every platform. For your own types, pass
+  `name:` when registering, or a message reads `expected minified:U`
+  instead of `expected Money`.
 
 Callbacks you pass to `parse`, `where`, `items`, `entries`, `mapOf` and
-custom converters turn an `Exception` into an empty value. Programming
-`Error`s (`StateError`, `TypeError`, `RangeError`...) are never swallowed.
+custom converters (`fromJson` included) turn an `Exception` or a
+`TypeError` (a failed cast such as `json['age'] as int`) into an empty
+value. Other `Error`s (`StateError`, `RangeError`...) are never swallowed.
+
+With json_serializable, a failed cast in a generated `fromJson` is a
+`TypeError` that does not name the field. Set `checked: true` in
+`@JsonSerializable` and the message names it, unless `redactValues` or
+`redactKeys` is on (then only the exception type is shown).
 
 ### Keeping personal data out of errors
 
 Messages quote the value that failed and the keys around a missing one.
 That helps while developing, but messages end up in logs and crash
-reporters, and API responses carry personal data. Turn on `redactValues` to
-keep paths, types and counts, and drop every value and key:
+reporters, and API responses carry personal data. Hide every value, or only
+the values of the keys you pick. Paths, types and counts stay:
 
 ```dart
-Urdume.redactValues = kReleaseMode;
+Urdume.redactValues = kReleaseMode; // every value
+
+Urdume.redactKeys = [               // or only some keys
+  RedactKey('cpf'),                 // `cpf`, `CPF`
+  RedactKey.contains('email'),      // `email`, `userEmail`, `emails`
+  RedactKey.startsWith('card'),     // `card`, `cardNumber`
+  RedactKey.endsWith('token'),      // `token`, `accessToken`
+  RedactKey.regex(r'^(cpf|cnpj)$'),
+  RedactKey.where((key) => key.length == 11),
+];
 ```
 
+Rules ignore case; pass `ignoreCase: false` to tell `Email` from `email`.
+
 ```text
-UrdumeException at user.email: expected int, got String `jane@example.com`  // off
-UrdumeException at user.email: expected int, got String (value hidden)      // on
+UrdumeException at user.email: expected int, got String `jane@example.com`  // shown
+UrdumeException at user.email: expected int, got String (value hidden)      // hidden
 UrdumeException at user.age: is missing, expected int (no key "age" in user, which has 2 keys)
 ```
 
-Or turn it on at build time, so it holds from the first read and in every
-isolate (`compute`, `Isolate.run`):
+Or set them at build time, so they hold from the first read and in every
+isolate (`compute`, `Isolate.run`). In the list, a `*` stands for any text:
 
 ```bash
 flutter build apk --dart-define=urdume.redactValues=true
+flutter build apk --dart-define=urdume.redactKeys=cpf,*email*,card*,*token
 ```
 
-- It is all or nothing: every value is hidden, whatever its key.
-- Turn it on before you read anything. A failure keeps the message it was
+A `RedactKey` looks at keys at any depth of the JSON. It covers:
+
+- **Every read made through a key it picks.** With `RedactKey('card')`, that
+  is `card`, `order.card.number` and what the `fromJson` of a model read
+  from there reads.
+- **The preview of an object or list that holds such a key.** With
+  `RedactKey('email')`, reading `user` as an `int` does not quote the whole
+  object, e-mail included.
+
+With either setting:
+
+- Set it before you read anything. A failure keeps the message it was
   created with: a JSON string that already failed to decode, for example, is
   not redacted afterwards.
-- An invalid JSON string reports only `invalid JSON` and the offset: the
-  platform's own reason is left out, because on the web it quotes the
-  source.
+- Text written by other code is left out, because it can quote the data:
+  the platform's reason for an invalid JSON string (the message keeps
+  `invalid JSON` and the offset) and the text of an exception thrown by a
+  converter or a reader (its type stays).
 - Only the text of messages changes: your `Urdume.onFailure` listener still
   receives the raw value and decides what to log.
 
@@ -348,25 +467,25 @@ values read with `orNull`, `or`, `orElse` or `optional` are expected, so
 they are not reported.
 
 The listener only observes; it cannot change results. Failures inside your
-`fromJson` are reported once, by the outer read, with the full path. Without
-a listener (the default) this costs nothing.
+`fromJson` are reported once, by the outer read, with the full path.
 
 ## Performance
 
 The same reads written three ways, compiled to native code
-(`dart compile exe`), median of 5 rounds on an Apple M4 with Dart 3.14:
+(`dart compile exe`), median of 5 rounds on an Apple M4 with Dart 3.14.
+Results depend on the machine, the SDK and the data:
 
-| Read | Plain Dart | urdume | deep_pick 1.4.0 |
-|---|---:|---:|---:|
-| int field | 7 ns | 9 ns | 31 ns |
-| `"42"` -> int | 11 ns | 20 ns | 35 ns |
-| 3 levels deep (`owner.address.city`) | 23 ns | 36 ns | 54 ns |
-| missing, 3 levels -> null | 12 ns | 22 ns | 51 ns |
-| ISO date -> `DateTime` | 549 ns | 51 ns | 1719 ns |
-| list of 1000 ints (half are strings) | 8.0 µs | 14.2 µs | 43.6 µs |
-| list of 1000 models | 19.0 µs | 33.5 µs | 147.5 µs |
-| map of 1000 entries -> `Map<String, int>` | 25.1 µs | 25.9 µs | 103.0 µs |
-| `required` on a missing value (throws) | 1.7 µs | 1.6 µs | 4.0 µs |
+| Read | Plain Dart | urdume | deep_pick 1.4.0 | urdume vs deep_pick |
+|---|---:|---:|---:|---:|
+| int field | 7 ns | 8 ns | 32 ns | 3.9x faster |
+| `"42"` -> int | 11 ns | 16 ns | 35 ns | 2.2x faster |
+| 3 levels deep (`owner.address.city`) | 23 ns | 35 ns | 55 ns | 1.6x faster |
+| missing, 3 levels -> null | 11 ns | 22 ns | 52 ns | 2.4x faster |
+| ISO date -> `DateTime` | 554 ns | 51 ns | 1695 ns | 33.2x faster |
+| list of 1000 ints (half are strings) | 7.5 µs | 12.3 µs | 42.8 µs | 3.5x faster |
+| list of 1000 models | 18.9 µs | 33.0 µs | 148.2 µs | 4.5x faster |
+| map of 1000 entries -> `Map<String, int>` | 26.9 µs | 26.2 µs | 105.0 µs | 4.0x faster |
+| `required` on a missing value (throws) | 1.7 µs | 1.6 µs | 4.0 µs | 2.5x faster |
 
 "Plain Dart" is hand-written casting
 (`json['owner']?['address']?['city'] as String?`): the floor, with none of
@@ -381,12 +500,12 @@ cd benchmark && dart pub get
 dart compile exe bin/compare.dart -o compare && ./compare
 ```
 
-What keeps it fast:
+How reads work:
 
 - `UrdumeValue` is an
   [extension type](https://dart.dev/language/extension-types) over a record,
   with no wrapper class. A read used right away
-  (`json.get<int>('age').or(0)`) is compiled in place and allocates nothing.
+  (`json.get<int>('age').or(0)`) can be compiled in place.
 - A value that already has the right type is returned as it is. A
   conversion is a single lookup by type.
 - ISO 8601 and HTTP dates in their usual shapes are read straight from the
@@ -397,12 +516,14 @@ What keeps it fast:
 - `getPath` remembers the last 64 paths it split, so a path written as a
   literal is parsed once.
 
-Two things to know:
+Things to know:
 
 - `.decode` decodes the string each time you access it, so keep the root in
   a variable when you read more than one field.
-- Compiling reads in place costs code size: on arm64, in a release build, a
-  read takes about 180 bytes of the app, the same as a hand-written cast.
+- An `UrdumeValue` you keep holds on to the whole JSON it was read from.
+- In a tolerant list (`items`), a reader that returns `null` for a bad item
+  costs less than a `fromJson` that throws.
+- Reads compiled in place add to the size of the compiled app.
 
 ## Coming from deep_pick
 
@@ -417,15 +538,18 @@ Two things to know:
 | `pick(json, 'm').asMapOrEmpty(mapKey: ..., mapValue: ...)` | `json.get('m').mapOf<K, V>(...).or({})` |
 | `pick(json, 'id').letOrNull((p) => UserId(p.asStringOrThrow()))` | `json.get<String>('id').parse(UserId.new).orNull` |
 | `asIntOrThrow()` on `4.9` (throws) | `get<int>('n').onlyInt.required` |
+| `pick(json, 'a').isAbsent` | `json.get('a').isAbsent` |
 | `.redactValues()` | `Urdume.redactValues` |
 | extensions on `Pick` for your types | `Urdume.register`, `registerModel`, `registerEnum`, then `get<T>` |
 
 ## Limitations
 
-- The registry, `onFailure` and `redactValues` are global to the isolate.
-  Set them up at startup, not per request.
-- `get<List<List<int>>>` and `get<List<int?>>` are not converted (a value of
-  exactly that type is still accepted). Use `items` with a reader instead.
+- The registry, `onFailure`, `redactValues`, `redactKeys` and the context
+  are global to the isolate. Set the first four up at startup, not per
+  request.
+- Nested types are built from the names of the types. Two registered
+  classes with the same name (from different libraries) can't be nested:
+  register the nested type itself.
 - `get` and `getAny` look up exact keys: `get('a.b')` reads the key
   `"a.b"`. Use `getPath('a.b')` to walk `a` then `b`.
 

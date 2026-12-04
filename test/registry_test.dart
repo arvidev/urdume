@@ -171,7 +171,72 @@ void main() {
       expect(UrdumeValue<Priority>('p1').orNull, Priority.high);
     });
 
+    test('by: matches a numeric code against a number or numeric string', () {
+      Urdume.registerEnum(
+        Status.values,
+        by: (s) => s.index + 1,
+        name: 'Status',
+      );
+      expect(UrdumeValue<Status>(1).orNull, Status.active);
+      expect(UrdumeValue<Status>(2.0).orNull, Status.blocked);
+      expect(UrdumeValue<Status>(3).orNull, isNull);
+      expect(UrdumeValue<Status>(1.5).orNull, isNull);
+      expect(UrdumeValue<Status>('1').orNull, Status.active);
+      expect(UrdumeValue<Status>(' 2 ').orNull, Status.blocked);
+      expect(UrdumeValue<Status>('2.0').orNull, Status.blocked);
+      expect(UrdumeValue<Status>('3').orNull, isNull);
+      expect(UrdumeValue<Status>('0x1').orNull, isNull);
+      expect(UrdumeValue<Status>('active').orNull, isNull);
+      expect(UrdumeValue<Status>(true).orNull, isNull);
+      expect(UrdumeValue<List<Status>>(<dynamic>[2, 1]).required, [
+        Status.blocked,
+        Status.active,
+      ]);
+      expect(
+        () => UrdumeValue<Status>(7).required,
+        throwsA(
+          isA<UrdumeException>().having(
+            (e) => e.message,
+            'message',
+            'expected Status, got int `7`',
+          ),
+        ),
+      );
+    });
+
+    test('by: mixes text and numeric codes', () {
+      Urdume.registerEnum(
+        Priority.values,
+        by: (p) => p == Priority.low ? 3 : p.code,
+        caseSensitive: false,
+      );
+      expect(UrdumeValue<Priority>(3).orNull, Priority.low);
+      expect(UrdumeValue<Priority>('p1').orNull, Priority.high);
+      expect(UrdumeValue<Priority>('3').orNull, Priority.low);
+      expect(UrdumeValue<Priority>('P3').orNull, isNull);
+    });
+
+    test('by: a text code wins over a numeric one for the same string', () {
+      Urdume.registerEnum(
+        Status.values,
+        by: (s) => s == Status.active ? '1' : 1,
+      );
+      expect(UrdumeValue<Status>('1').orNull, Status.active);
+      expect(UrdumeValue<Status>(1).orNull, Status.blocked);
+    });
+
     test('rejects two values with the same key', () {
+      expect(
+        () => Urdume.registerEnum(Status.values, by: (_) => 1),
+        throwsArgumentError,
+      );
+      expect(
+        () => Urdume.registerEnum(
+          Status.values,
+          by: (s) => s == Status.active ? 1 : 1.0,
+        ),
+        throwsArgumentError,
+      );
       expect(
         () => Urdume.registerEnum(Status.values, by: (_) => 'same'),
         throwsArgumentError,

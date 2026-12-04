@@ -40,6 +40,11 @@ jobs:
       - run: dart test
       # The same tests compiled to JavaScript: the package also runs on the web.
       - run: dart test -p node
+      # Again minified, as in a release web build: nested types are built from
+      # type names, and messages must keep the names of built-in types.
+      - run: dart test -p node --dart2js-args=-O4
+      # And compiled to WebAssembly.
+      - run: dart test -p node -c dart2wasm
       - run: dart run example/main.dart
       - if: matrix.sdk == 'stable'
         run: dart pub publish --dry-run

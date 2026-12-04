@@ -124,22 +124,23 @@ void main() {
       'age': '30',
     };
 
-    test('returns the first key that converts, with its own path', () {
+    test('returns the first key that holds a value, with its own path', () {
       final UrdumeValue<String> name = payload.getAny<String>([
         'first_name',
         'firstName',
       ]);
       expect(name.orNull, 'Ana');
       expect(name.path, 'firstName');
-      expect(payload.getAny<int>(['bad_age', 'age']).path, 'age');
+      expect(payload.getAny<int>(['bad_age', 'age']).path, 'bad_age');
     });
 
-    test('falls back to the first present key, then the first key', () {
+    test('falls back to the first key holding null, then the first key', () {
       expect(
         payload.getAny<int>(['nope', 'bad_age', 'firstName']).path,
         'bad_age',
       );
-      expect(payload.getAny<int>(['nope', 'first_name']).path, 'nope');
+      expect(payload.getAny<int>(['nope', 'first_name']).path, 'first_name');
+      expect(payload.getAny<int>(['nope', 'other']).path, 'nope');
     });
 
     test('with no keys, is missing at the parent path', () {

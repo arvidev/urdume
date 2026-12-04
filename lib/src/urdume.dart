@@ -1,132 +1,112 @@
+import 'dart:async';
+
+import 'redact_key.dart';
 import 'urdume_exception.dart';
 import 'urdume_failure.dart';
+import 'urdume_value.dart';
 
 /// Turns a non-null raw JSON value into the target type, or returns `null`.
 typedef _Converter = Object? Function(Object raw);
 
-/// Explains why a raw value did not convert, as an [UrdumeException] whose
-/// path is relative to that value. Returns `null` when there is nothing more
-/// specific to say than "expected T, got X".
-typedef _Explainer = UrdumeException? Function(Object raw);
+final Map<Type, _Converter> _registry = _builtIns();
 
-/// How to read one type: its converter and, for lists, how to explain a
-/// failure.
-typedef _Entry = ({_Converter convert, _Explainer? explain});
-
-final Map<Type, _Entry> _registry = _builtIns();
+/// The names types have in messages, set when they are registered or built.
+final Map<Type, String> _names = <Type, String>{};
 
 Type _typeOf<X>() => X;
 
-/// Global configuration: teaches `get<T>` how to build your own types.
+/// Global configuration.
 ///
-/// The registry is shared by the whole isolate. Register once, at app start,
-/// before reading any JSON:
+/// Register your types once, at app start:
 ///
 /// ```dart
-/// void main() {
-///   Urdume.registerModel(User.fromJson);
-///   Urdume.registerEnum(Role.values);
-///   runApp(const App());
-/// }
+/// Urdume.registerModel(User.fromJson);
+/// Urdume.registerEnum(Role.values);
 /// ```
 ///
-/// Every registration of `T` also covers `T?`, `List<T>` and `List<T>?`.
-///
-/// It also holds [onFailure], an observer for reads that fail, and
-/// [redactValues], which keeps JSON values out of error messages.
+/// Each registration of `T` also covers `T?` and any nesting of lists and
+/// maps of it, such as `Map<String, List<T?>>`.
+/// Also here: [onFailure], [redactValues] and [redactKeys].
 abstract final class Urdume {
-  /// Whether error messages hide the JSON values they would show.
-  ///
-  /// Error messages quote the value that failed (``got String `jane@x.com` ``)
-  /// and list the keys around a missing one. That is great while developing,
-  /// but messages end up in logs and crash reporters, and API responses carry
-  /// personal data. With `redactValues` on, messages keep the path, the types
-  /// and the counts, and drop the values and the keys:
-  ///
-  /// ```text
-  /// UrdumeException at user.email: expected int, got String `jane@x.com`
-  /// UrdumeException at user.email: expected int, got String (value hidden)
-  /// ```
-  ///
-  /// Turn it on for release builds, in code:
+  /// Hides every JSON value in error messages. Paths, types and counts stay.
   ///
   /// ```dart
   /// Urdume.redactValues = kReleaseMode;
   /// ```
   ///
-  /// or at build time, so it holds from the first read and in every isolate:
-  ///
-  /// ```bash
-  /// flutter build apk --dart-define=urdume.redactValues=true
+  /// ```text
+  /// UrdumeException at user.email: expected int, got String (value hidden)
   /// ```
   ///
-  /// An invalid JSON string (`.decode`) then reports only `invalid JSON` and
-  /// the offset: the platform's own reason is left out, because on the web it
-  /// quotes the source.
+  /// Or at build time: `--dart-define=urdume.redactValues=true`.
   ///
-  /// It only changes the text of messages. [UrdumeFailure.raw] still carries
-  /// the raw value to your [onFailure] listener, which decides what to log.
-  /// [reset] restores the build-time default (`false` unless defined).
+  /// Only the text of messages changes: [UrdumeFailure.raw] still has the
+  /// value. To hide only some keys, use [redactKeys].
   static bool redactValues = _redactByDefault;
 
-  /// Called for every read that fails, with everything known about it.
+  /// Hides the values of the keys these rules pick in error messages.
   ///
-  /// Fallbacks like `orNull` and `items` keep your app running when data is
-  /// wrong, but they also hide the problem. Set a listener to log or monitor
-  /// those reads:
+  /// ```dart
+  /// Urdume.redactKeys = [
+  ///   RedactKey('cpf'),
+  ///   RedactKey.contains('email'),
+  /// ];
+  /// ```
+  ///
+  /// Or at build time, where `*` stands for any text:
+  /// `--dart-define=urdume.redactKeys=cpf,*email*,card*,*token`.
+  ///
+  /// A rule covers every read made through a key it picks, at any depth, and
+  /// the preview of an object or list that holds one. With any rule set,
+  /// messages also leave out the text of thrown exceptions and the reason of
+  /// an invalid JSON string.
+  ///
+  /// To hide every value, use [redactValues].
+  static List<RedactKey> get redactKeys {
+    _touched = true;
+    return redactedKeys;
+  }
+
+  static set redactKeys(List<RedactKey> keys) {
+    _touched = true;
+    redactedKeys = keys;
+  }
+
+  /// Called for every read that fails.
   ///
   /// ```dart
   /// Urdume.onFailure = (failure) => log(failure.toString());
   /// ```
   ///
-  /// It is called when:
+  /// Reported: an invalid value read by any terminal, a missing value read by
+  /// `required`, and each element skipped by `items`, `entries` or `mapOf`.
+  /// A missing value read with `orNull`, `or`, `orElse` or `optional` is not
+  /// a failure.
   ///
-  /// * any terminal (`orNull`, `or`, `orElse`, `optional`, `required`)
-  ///   reads a value that is present but invalid, or that comes from a
-  ///   failed source (invalid JSON, a failed `parse` or `where`);
-  /// * `required` reads a missing value;
-  /// * `items` or `entries` skip an element.
-  ///
-  /// Missing values read with `orNull`, `or`, `orElse` or `optional` are not
-  /// failures and are not reported. Each terminal call reports once, so
-  /// reading the same value twice reports twice.
-  ///
-  /// The listener only observes: it cannot change the result. Reads made
-  /// inside the listener are not reported again. An exception thrown by the
-  /// listener propagates to the code doing the read.
-  ///
-  /// When `null` (the default), failures cost nothing extra. [reset] clears
-  /// it.
+  /// The listener only observes. If it throws, the exception reaches the code
+  /// doing the read.
   static void Function(UrdumeFailure failure)? onFailure;
 
   /// Teaches `get<T>` how to build a [T] from a raw JSON value.
   ///
-  /// [convert] receives the raw value (never `null`) and returns a [T], or
-  /// `null` when it can't. If it throws an [Exception], the read is treated
-  /// as invalid; programming [Error]s propagate.
-  ///
   /// ```dart
   /// Urdume.register<Money>((raw) => raw is int ? Money(raw) : null);
-  /// data.get<Money>('price').orNull;
   /// ```
   ///
-  /// [T] must be non-nullable (register `Money`, not `Money?`), otherwise an
-  /// [ArgumentError] is thrown.
+  /// [convert] returns `null` when it can't; an [Exception] or [TypeError]
+  /// it throws counts the same. Messages call [T] by [name] when given.
   ///
-  /// Throws a [StateError] if [T] already has a converter, unless [replace]
-  /// is `true`. This also catches extension types: at runtime they *are*
-  /// their representation type, so registering `extension type Cents(int _)`
-  /// would silently replace the converter for `int`. Read those with
-  /// `get<int>(key).parse(Cents.new)` instead.
+  /// Throws an [ArgumentError] for a nullable [T], and a [StateError] when
+  /// [T] already has a converter, unless [replace] is `true`. An extension
+  /// type is its representation type at runtime: read it with
+  /// `get<int>(key).parse(Cents.new)` instead of registering it.
   static void register<T>(
     T? Function(Object raw) convert, {
+    String? name,
     bool replace = false,
-  }) => _put<T>(convert, replace: replace);
+  }) => _put<T>(convert, replace: replace, name: name);
 
-  /// Teaches `get<T>` to build [T] with a `fromJson` factory.
-  ///
-  /// The raw value must be a JSON object (a `Map` with `String` keys);
-  /// anything else is invalid.
+  /// Teaches `get<T>` to build [T] from a JSON object with a `fromJson`.
   ///
   /// ```dart
   /// Urdume.registerModel(User.fromJson);
@@ -134,19 +114,18 @@ abstract final class Urdume {
   /// data.get<List<User>>('members').or(const []);
   /// ```
   ///
-  /// If `fromJson` itself uses `required` and throws an [UrdumeException],
-  /// the error reported by the outer `required` points at the nested field
-  /// (e.g. `owner.name`) instead of just saying the model was invalid.
-  ///
-  /// Same [replace] and non-nullable rules as [register].
+  /// When `fromJson` throws an [UrdumeException], the error points at the
+  /// field that broke, e.g. `owner.name`. Same rules as [register].
   static void registerModel<T>(
     T Function(Map<String, dynamic> json) fromJson, {
+    String? name,
     bool replace = false,
   }) => _put<T>(
     replace: replace,
+    name: name,
     (raw) => switch (raw) {
       final Map<String, dynamic> map => fromJson(map),
-      final Map<dynamic, dynamic> map => switch (_toStringDynamicMap(map)) {
+      final Map<dynamic, dynamic> map => switch (_toStringMap<dynamic>(map)) {
         final Map<String, dynamic> stringMap => fromJson(stringMap),
         null => null,
       },
@@ -154,32 +133,34 @@ abstract final class Urdume {
     },
   );
 
-  /// Teaches `get<E>` to read an enum from its `name`, or from a custom key
-  /// produced by [by].
-  ///
-  /// Only `String` raw values match. Set [caseSensitive] to `false` to match
-  /// regardless of letter case (e.g. `"ADMIN"` matching `Role.admin`).
+  /// Teaches `get<E>` to read an enum from its `name`, or from the key [by]
+  /// gives: a `String`, or a number that a JSON number or numeric string
+  /// matches.
   ///
   /// ```dart
-  /// Urdume.registerEnum(Role.values);                      // "admin"
-  /// Urdume.registerEnum(Role.values, caseSensitive: false); // "ADMIN"
+  /// Urdume.registerEnum(Role.values);                        // "admin"
+  /// Urdume.registerEnum(Role.values, caseSensitive: false);  // "ADMIN"
   /// Urdume.registerEnum(Priority.values, by: (p) => p.code); // "P1"
+  /// Urdume.registerEnum(Status.values, by: (s) => s.id);     // 1
   /// ```
   ///
-  /// Throws an [ArgumentError] if two values map to the same key (for
-  /// example `a` and `A` with `caseSensitive: false`). Same [replace] rule as
-  /// [register].
+  /// Throws an [ArgumentError] when two values have the same key. Same
+  /// [name] and [replace] rules as [register].
   static void registerEnum<E extends Enum>(
     List<E> values, {
-    String Function(E value)? by,
+    Object Function(E value)? by,
     bool caseSensitive = true,
+    String? name,
     bool replace = false,
   }) {
     String normalize(String s) => caseSensitive ? s : s.toLowerCase();
     final Map<String, E> lookup = <String, E>{};
+    final Map<Object, E> codes = <Object, E>{};
     for (final E value in values) {
-      final String key = normalize(by != null ? by(value) : value.name);
-      final E? clash = lookup[key];
+      final Object code = by != null ? by(value) : value.name;
+      final Object key = code is String ? normalize(code) : code;
+      final Map<Object, E> keys = key is String ? lookup : codes;
+      final E? clash = keys[key];
       if (clash != null) {
         throw ArgumentError.value(
           values,
@@ -187,11 +168,18 @@ abstract final class Urdume {
           '`$clash` and `$value` both match "$key"',
         );
       }
-      lookup[key] = value;
+      keys[key] = value;
     }
+    final bool numeric = codes.isNotEmpty;
     _put<E>(
-      (raw) => raw is String ? lookup[normalize(raw)] : null,
+      (raw) => switch (raw) {
+        final String s =>
+          lookup[normalize(s)] ?? (numeric ? codes[_num(s.trim())] : null),
+        final num n => codes[n],
+        _ => null,
+      },
       replace: replace,
+      name: name,
     );
   }
 
@@ -199,36 +187,121 @@ abstract final class Urdume {
   ///
   /// Values that already are a [T] are always accepted, even when this
   /// returns `false`.
-  static bool canConvert<T>() => _registry.containsKey(T);
+  static bool canConvert<T>() => _find(T) != null;
 
-  /// Removes the converter registered for [T] (along with `T?`, `List<T>`
-  /// and `List<T>?`).
-  ///
-  /// Works for built-in types too; use [reset] to bring them back.
-  /// Returns `true` if a converter for [T] was present and removed.
+  /// Removes the converter of [T], `T?` and their lists, built-in ones
+  /// included. Returns whether there was one.
   static bool unregister<T>() {
+    _forgetDerived();
     final bool removed = _registry.containsKey(T);
-    _lastType = null;
+    if (_bases[nameOf(T)]?.type == T) _bases.remove(nameOf(T));
     _registry
       ..remove(T)
       ..remove(_typeOf<T?>())
       ..remove(_typeOf<List<T>>())
-      ..remove(_typeOf<List<T>?>());
+      ..remove(_typeOf<List<T>?>())
+      ..remove(_typeOf<List<T?>>())
+      ..remove(_typeOf<List<T?>?>());
     return removed;
   }
 
-  /// Restores the registry to the built-in converters, removing every custom
-  /// registration and override, clears [onFailure] and restores
-  /// [redactValues] to its build-time default.
-  ///
-  /// Useful in `tearDown` to keep tests isolated.
+  /// Puts everything back: only the built-in converters, no [onFailure],
+  /// [redactValues] and [redactKeys] at their build-time defaults, and an
+  /// empty context with [autoDisposeContext] on.
   static void reset() {
     _lastType = null;
+    _forgetFailure();
+    _bases.clear();
+    _names.clear();
+    _derived.clear();
+    _unknown.clear();
     _registry
       ..clear()
       ..addAll(_builtIns());
     onFailure = null;
     redactValues = _redactByDefault;
+    redactedKeys = _keysByDefault();
+    _touched = false;
+    _contexts.clear();
+    autoDisposeContext = true;
+  }
+
+  // ── Context ─────────────────────────────────────────────────────────────
+
+  /// Whether a value stored with `decodeInContext` or `storeInContext` is
+  /// removed by itself once the code that stored it yields (an `await`, or
+  /// the end of the current synchronous run).
+  ///
+  /// When `false`, values stay until [removeContext], [clearContext] or
+  /// [reset]. The context is per isolate.
+  static bool autoDisposeContext = true;
+
+  /// The value stored in the context under the first key of [path], and the
+  /// rest of [path] read from it like `getPath`, converted to [T].
+  ///
+  /// ```dart
+  /// body.decodeInContext('order');
+  /// Urdume.readContext<String>('order.currency').orNull;
+  /// ```
+  ///
+  /// Its path starts with the context key. Never throws for an unknown key:
+  /// the value is absent, and `required` says `no context named "order"`. A
+  /// malformed path throws an [ArgumentError].
+  static UrdumeValue<T> readContext<T>(String path) {
+    final Object? route = routeOf(path);
+    final Object? first = route is Route ? route.steps[0] : route;
+    if (first is int) {
+      throw ArgumentError.value(path, 'path', 'invalid path: no context key');
+    }
+    final String key = first as String? ?? '';
+    final UrdumeValue<dynamic> stored =
+        _contexts[key]?.value ??
+        UrdumeValue<dynamic>(const NoContext()).get<dynamic>(key);
+    if (route is! Route) return stored.to<T>();
+    final String rest = path.substring(key.length);
+    return stored.getPath<T>(rest.startsWith('.') ? rest.substring(1) : rest);
+  }
+
+  /// Removes the value stored under [key]. Returns whether there was one.
+  static bool removeContext(String key) => _contexts.remove(key) != null;
+
+  /// Removes every value stored in the context.
+  static void clearContext() => _contexts.clear();
+}
+
+/// The root of an unknown context: reads from it are absent.
+final class NoContext {
+  const NoContext();
+}
+
+/// A value stored in the context. Its identity tells a replaced value apart.
+final class _Stored {
+  _Stored(this.value);
+
+  final UrdumeValue<dynamic> value;
+}
+
+final Map<String, _Stored> _contexts = <String, _Stored>{};
+
+/// Throws when [key] cannot be stored: it contains `.`, or is taken and
+/// [forceReplace] is `false`.
+void checkContextKey(String key, bool forceReplace) {
+  if (key.contains('.')) {
+    throw ArgumentError.value(key, 'key', 'a context key cannot contain "."');
+  }
+  if (!forceReplace && _contexts.containsKey(key)) {
+    throw StateError('context "$key" already exists; pass forceReplace: true');
+  }
+}
+
+/// Stores [value] under [key], checked with [checkContextKey].
+void putInContext(String key, UrdumeValue<dynamic> value) {
+  final _Stored stored = _Stored(value);
+  _contexts[key] = stored;
+  if (Urdume.autoDisposeContext) {
+    scheduleMicrotask(() {
+      if (identical(_contexts[key], stored)) _contexts.remove(key);
+    });
   }
 }
 
@@ -236,13 +309,92 @@ abstract final class Urdume {
 /// default.
 const bool _redactByDefault = bool.fromEnvironment('urdume.redactValues');
 
-void _put<T>(_Converter convert, {required bool replace}) {
+/// `--dart-define=urdume.redactKeys=email,cpf` fills [Urdume.redactKeys] by
+/// default.
+const String _keysDefine = String.fromEnvironment('urdume.redactKeys');
+
+/// Known when compiling, so a build without the define carries no code to
+/// read it.
+const bool _keysDefined = _keysDefine != '';
+
+/// The list behind [Urdume.redactKeys].
+List<RedactKey> redactedKeys = _keysByDefault();
+
+/// Whether one of [keys] picks [key], which is a JSON key when it is a
+/// `String`.
+bool picks(List<RedactKey> keys, Object? key) {
+  if (key is! String) return false;
+  for (int i = 0; i < keys.length; i++) {
+    if (keys[i].matches(key)) return true;
+  }
+  return false;
+}
+
+/// Whether the app has read or set [Urdume.redactKeys]. From then on it may
+/// change the set in place at any time.
+bool _touched = false;
+
+/// Whether [redactedKeys] may hold a rule. While `false`, an app pays one
+/// check per error message and carries none of the code behind it.
+@pragma('vm:prefer-inline')
+bool get keyed => _keysDefined || _touched;
+
+/// The rules of [_keysDefine]: a new list each time, so changing
+/// [Urdume.redactKeys] in place never changes the default.
+List<RedactKey> _keysByDefault() {
+  final List<RedactKey> keys = <RedactKey>[];
+  // Only a build with the define runs this. `test/redact_defines_test.dart`
+  // checks it in a process of its own, which coverage does not follow.
+  // coverage:ignore-start
+  if (_keysDefined) {
+    for (final String item in _keysDefine.split(',')) {
+      final String rule = item.trim();
+      final bool open = rule.length > 1 && rule.startsWith('*');
+      final bool close = rule.length > 1 && rule.endsWith('*');
+      final String text = rule.substring(
+        open ? 1 : 0,
+        rule.length - (close ? 1 : 0),
+      );
+      if (text.isEmpty) continue;
+      keys.add(
+        open && close
+            ? RedactKey.contains(text)
+            : open
+            ? RedactKey.endsWith(text)
+            : close
+            ? RedactKey.startsWith(text)
+            : RedactKey(text),
+      );
+    }
+  }
+  // coverage:ignore-end
+  return keys;
+}
+
+/// Above zero while a message is written for a read under one of
+/// [Urdume.redactKeys]. Values are then hidden, also in the reads inside a
+/// converter or a reader.
+int hiding = 0;
+
+/// Whether messages hide values right now. [hiding] is only raised for a
+/// read made through a key, so [keyed] is checked first.
+@pragma('vm:prefer-inline')
+bool get _hides => Urdume.redactValues || (keyed && hiding > 0);
+
+/// Whether messages leave out text written by other code (a thrown
+/// exception, the reason of invalid JSON), which may quote the data.
+@pragma('vm:prefer-inline')
+bool get omitsOutsideText =>
+    Urdume.redactValues || (keyed && redactedKeys.isNotEmpty);
+
+void _put<T>(_Converter convert, {required bool replace, String? name}) {
   if (null is T) {
     throw ArgumentError(
       'Urdume.register: `$T` is nullable; register the non-nullable type. '
       '`T?`, `List<T>` and `List<T>?` are covered automatically.',
     );
   }
+  _forgetDerived();
   if (!replace && _registry.containsKey(T)) {
     throw StateError(
       'Urdume.register: a converter for `$T` already exists. '
@@ -251,27 +403,36 @@ void _put<T>(_Converter convert, {required bool replace}) {
       'To replace it on purpose, pass `replace: true`.',
     );
   }
-  _install<T>(_registry, convert);
+  _install<T>(_registry, convert, name ?? nameOf(T));
 }
 
-/// Registers [convert] for `T` and `T?`, and all-or-nothing lists of `T`.
-void _install<T>(Map<Type, _Entry> registry, _Converter convert) {
-  final _Entry single = (convert: convert, explain: null);
-  final _Entry list = (convert: _strictList<T>, explain: _explainList<T>);
+/// Registers [convert] for `T` and `T?`, and all-or-nothing lists of `T`
+/// and of `T?`, called [name] in messages.
+void _install<T>(
+  Map<Type, _Converter> registry,
+  _Converter convert,
+  String name,
+) {
   _lastType = null;
-  registry[T] = single;
-  registry[_typeOf<T?>()] = single;
-  registry[_typeOf<List<T>>()] = list;
-  registry[_typeOf<List<T>?>()] = list;
+  _forgetFailure();
+  _bases[nameOf(T)] = _Shape<T>(name);
+  registry[T] = convert;
+  registry[_typeOf<T?>()] = convert;
+  registry[_typeOf<List<T>>()] = _strictList<T>;
+  registry[_typeOf<List<T>?>()] = _strictList<T>;
+  registry[_typeOf<List<T?>>()] = _strictList<T?>;
+  registry[_typeOf<List<T?>?>()] = _strictList<T?>;
+  _names[T] = name;
+  _names[_typeOf<T?>()] = '$name?';
+  _names[_typeOf<List<T>>()] = 'List<$name>';
+  _names[_typeOf<List<T>?>()] = 'List<$name>?';
+  _names[_typeOf<List<T?>>()] = 'List<$name?>';
+  _names[_typeOf<List<T?>?>()] = 'List<$name?>?';
 }
 
 /// Converts [raw] into [T], or returns `null` when it can't.
 ///
-/// A value that already is a [T] is returned as is (except non-finite
-/// doubles for types with a converter, such as `double` and `num`).
-///
-/// One call per read. The loops that convert many values in a row use
-/// [convertHere] instead.
+/// Non-finite doubles are refused for types that have a converter.
 @pragma('vm:never-inline')
 T? convert<T>(Object? raw) {
   if (raw == null) return null;
@@ -280,24 +441,118 @@ T? convert<T>(Object? raw) {
     if (raw is! double || raw.isFinite || _entryOf(T) == null) return value;
     return null;
   }
-  final _Entry? entry = _entryOf(T);
+  final _Converter? entry = _entryOf(T);
   if (entry == null || (raw is double && !raw.isFinite)) return null;
   // Inlined `quietly`: no closures on the conversion path.
   final Object? converted;
   _quiet++;
   try {
-    converted = entry.convert(raw);
-  } on Exception {
-    return null;
+    converted = entry(raw);
+  } catch (e) {
+    if (e is! Exception && e is! TypeError) rethrow;
+    return _rejected<T>(raw, e);
   } finally {
     _quiet--;
   }
-  return converted is T ? converted : null;
+  if (converted is T && converted != null) return converted;
+  return _rejected<T>(raw, _broke);
 }
 
-/// [convert] for loops, inlined where it is called: a value that already has
-/// the right type costs a type check, with no call and no lookup. Anything
-/// else goes to [convert].
+/// Remembers why [raw] did not convert into [T] (see [_remember]) and
+/// returns `null`.
+@pragma('vm:never-inline')
+@pragma('dart2js:noInline')
+T? _rejected<T>(Object raw, Object? reason) {
+  _remember(raw, T, reason);
+  _broke = null;
+  return null;
+}
+
+// ── Why the last conversion failed ────────────────────────────────────────
+//
+// Kept so a message reuses the reason instead of running the converter
+// again.
+
+Object? _failedRaw;
+Type? _failedType;
+Object? _failedReason;
+int _failedHiding = 0;
+
+/// Why the list or map a strict converter just rejected broke, for the
+/// [convert] that called it.
+_Broke<Object?>? _broke;
+
+/// Remembers that [raw] did not convert into [type], and why: `null` when
+/// the converter returned `null`, what it threw, or a [_Broke].
+void _remember(Object raw, Type type, Object? reason) {
+  _failedRaw = raw;
+  _failedType = type;
+  _failedReason = reason;
+  _failedHiding = hiding;
+}
+
+/// Whether the remembered failure is [raw] as [type], under the same
+/// [hiding], which changes the nested messages.
+bool _remembers(Object? raw, Type type) =>
+    identical(raw, _failedRaw) &&
+    type == _failedType &&
+    hiding == _failedHiding;
+
+void _forgetFailure() {
+  _failedRaw = null;
+  _failedType = null;
+  _failedReason = null;
+}
+
+/// The first item, key or value that broke a list or map: [item] did not
+/// convert into [E].
+final class _Broke<E> {
+  const _Broke(
+    this.at,
+    this.item, {
+    this.known = false,
+    this.reason,
+    this.isKey = false,
+  });
+
+  /// The step to [item]: `[1]` or a key.
+  final String at;
+  final Object? item;
+
+  /// Whether [reason] is the remembered reason of [item].
+  final bool known;
+  final Object? reason;
+
+  /// Whether [item] is a key.
+  final bool isKey;
+
+  UrdumeException why() {
+    if (isKey) {
+      return UrdumeException(at, 'the key is not a valid ${typeName(E)}');
+    }
+    final Object? item = this.item;
+    if (item == null) {
+      return UrdumeException(at, 'is null, expected ${typeName(E)}');
+    }
+    if (known) _remember(item, E, reason);
+    final UrdumeException nested = explain<E>(item);
+    return UrdumeException(
+      joinPath(at, nested.path),
+      nested.message,
+      hint: nested.hint,
+    );
+  }
+}
+
+/// A [_Broke] at [at] for [item], with the remembered reason when it is
+/// [item]'s.
+_Broke<E> _brokeAt<E>(String at, Object? item) =>
+    item != null && _remembers(item, E)
+    ? _Broke<E>(at, item, known: true, reason: _failedReason)
+    : _Broke<E>(at, item);
+
+/// [convert] inlined for loops: a value of the right type costs only a type
+/// check.
 @pragma('vm:prefer-inline')
 T? convertHere<T>(Object? raw) {
   if (raw == null) return null;
@@ -307,22 +562,21 @@ T? convertHere<T>(Object? raw) {
   return convert<T>(raw);
 }
 
-/// The last type looked up in the registry, and its entry: converting many
-/// values of one type in a row (a list, the fields of a model) skips the map
-/// lookup. Cleared whenever the registry changes.
+/// The last type looked up and its entry, so a run of one type skips the
+/// map lookup. Cleared when the registry changes.
 Type? _lastType;
-_Entry? _lastEntry;
+_Converter? _lastEntry;
 
-/// The registry entry for [type], or `null` when it has no converter.
+/// The converter for [type], or `null` when it has none.
 @pragma('vm:prefer-inline')
-_Entry? _entryOf(Type type) {
+_Converter? _entryOf(Type type) {
   if (identical(type, _lastType)) return _lastEntry;
   return _lookUp(type);
 }
 
 @pragma('vm:never-inline')
-_Entry? _lookUp(Type type) {
-  final _Entry? entry = _registry[type];
+_Converter? _lookUp(Type type) {
+  final _Converter? entry = _registry[type] ?? _build(type);
   _lastType = type;
   return _lastEntry = entry;
 }
@@ -330,11 +584,8 @@ _Entry? _lookUp(Type type) {
 /// How many [quietly] blocks are running.
 int _quiet = 0;
 
-/// Runs [body] without reporting to [Urdume.onFailure].
-///
-/// Used around converters, explanations, readers and the listener itself:
-/// failures inside them are internal steps of an outer read, which reports
-/// them once, with the full path.
+/// Runs [body] without reporting to [Urdume.onFailure]: the outer read
+/// reports once, with the full path.
 R quietly<R>(R Function() body) {
   _quiet++;
   try {
@@ -352,34 +603,30 @@ void notify(UrdumeFailure Function() failure) {
   quietly(() => listener(failure()));
 }
 
-/// Why [raw] (not `null`) did not convert into [T], with a path relative to
-/// [raw]. Only called after a conversion failed, so the happy path never pays
-/// for it.
+/// Why [raw] did not convert into [T], with a path relative to [raw].
 UrdumeException explain<T>(Object raw) => Urdume.onFailure == null
     ? _explain<T>(raw)
     : quietly(() => _explain<T>(raw));
 
 UrdumeException _explain<T>(Object raw) {
-  final _Entry? entry = _registry[T];
-  if (entry == null || (raw is double && !raw.isFinite)) {
-    return UrdumeException('', mismatch<T>(raw));
-  }
-  if (entry.explain case final _Explainer explainer) {
-    return explainer(raw) ?? UrdumeException('', mismatch<T>(raw));
-  }
-  try {
-    entry.convert(raw);
-  } on UrdumeException catch (nested) {
-    return nested;
-  } on Exception catch (e) {
-    return UrdumeException('', '${mismatch<T>(raw)}, threw ${thrown(e)}');
-  }
-  return UrdumeException('', mismatch<T>(raw));
+  // The reason of the read that failed, unless another failure came since:
+  // then the converter runs again to find it.
+  if (!_remembers(raw, T)) convert<T>(raw);
+  if (!_remembers(raw, T)) return UrdumeException('', mismatch<T>(raw));
+  return switch (_failedReason) {
+    final _Broke<Object?> broke => broke.why(),
+    final UrdumeException nested => nested,
+    final Object error => UrdumeException(
+      '',
+      '${mismatch<T>(raw)}, threw ${thrown(error)}',
+    ),
+    null => UrdumeException('', mismatch<T>(raw)),
+  };
 }
 
 /// `expected T, got X `raw``, plus a hint when it helps.
 String mismatch<T>(Object raw) {
-  final String type = nameOf(T);
+  final String type = typeName(T);
   final String base = 'expected $type, got ${shown(raw)}';
   if (raw is double && !raw.isFinite) return '$base (not a finite number)';
   if (raw is! T && !Urdume.canConvert<T>()) {
@@ -402,11 +649,7 @@ final class Route {
   final List<Object> steps;
 }
 
-/// The last paths read with `getPath`, already turned into routes.
-///
-/// Paths are usually string literals, so a few entries cover a whole app.
-/// It is cleared when full, which bounds the memory to [_maxCached] small
-/// lists even when paths are built at runtime.
+/// The last paths read with `getPath`, already split. Cleared when full.
 final Map<String, Object> _routes = <String, Object>{};
 const int _maxCached = 64;
 
@@ -439,6 +682,18 @@ Object? routeOf(String path) {
 const int _dot = 0x2E; // .
 const int _open = 0x5B; // [
 const int _close = 0x5D; // ]
+
+/// Whether [path] is a single key: not empty, with no `.`, `[` or `]`.
+@pragma('vm:prefer-inline')
+@pragma('dart2js:prefer-inline')
+bool isSingleKey(String path) {
+  if (path.isEmpty) return false;
+  for (int i = 0; i < path.length; i++) {
+    final int c = path.codeUnitAt(i);
+    if (c == _dot || c == _open || c == _close) return false;
+  }
+  return true;
+}
 
 /// Splits a path like `owner.address.city` or `members[1].name` into its
 /// steps: `String` keys and `int` indexes.
@@ -512,19 +767,38 @@ List<Object> parsePath(String path) {
   return steps;
 }
 
-/// The names of the types already shown in an error message.
-///
-/// Building the name of a type is slow, hundreds of nanoseconds, and the
-/// same few types fail over and over. Cleared when full, like [_routes].
+/// The names of types already shown in a message: building one is slow.
+/// Cleared when full.
 final Map<Type, String> _typeNames = <Type, String>{};
 
-/// The name of [type], as `'$type'` gives it.
+/// The name of [type], as `'$type'` gives it. Nested types are built from
+/// it; messages use [typeName].
 String nameOf(Type type) {
   final String? known = _typeNames[type];
   if (known != null) return known;
   if (_typeNames.length >= _maxCached) _typeNames.clear();
   return _typeNames[type] = type.toString();
 }
+
+/// The name of [type] in messages: the same on every platform for the
+/// built-in types and the ones registered with a `name`, else [nameOf].
+String typeName(Type type) {
+  final String? known = _names[type];
+  if (known != null) return known;
+  _find(type); // Names the nested types it builds.
+  return _names[type] ?? nameOf(type);
+}
+
+/// The type of a JSON value [raw] in messages.
+String _jsonType(Object raw) => switch (raw) {
+  String() => 'String',
+  int() => 'int',
+  double() => 'double',
+  bool() => 'bool',
+  List<dynamic>() => 'List',
+  Map<dynamic, dynamic>() => 'Map',
+  _ => _names[raw.runtimeType] ?? nameOf(raw.runtimeType),
+};
 
 const int _maxPreview = 60;
 
@@ -534,21 +808,58 @@ String _shorten(String text) => text.length <= _maxPreview
     : '${text.substring(0, _maxPreview - 1)}…';
 
 /// [raw] for an error message: its type and a preview of its value, or only
-/// its type when [Urdume.redactValues] is on.
-String shown(Object raw) => Urdume.redactValues
-    ? '${nameOf(raw.runtimeType)} (value hidden)'
-    : '${nameOf(raw.runtimeType)} `${_shorten(raw.toString())}`';
+/// its type when [hide] is true, when values are hidden, or when the preview
+/// would show the value of one of [Urdume.redactKeys].
+String shown(Object raw, {bool hide = false}) =>
+    hide || _hides || (keyed && _previewShowsKey(raw))
+    ? '${_jsonType(raw)} (value hidden)'
+    : '${_jsonType(raw)} `${_shorten(raw.toString())}`';
+
+/// Whether the preview of [raw] could show the value of one of
+/// [Urdume.redactKeys]: [raw] is an object or list that holds one in the
+/// part of it that fits in a preview.
+bool _previewShowsKey(Object raw) {
+  final List<RedactKey> keys = redactedKeys;
+  if (keys.isEmpty) return false;
+  _unseen = _maxPreview;
+  return _holdsKey(raw, keys);
+}
+
+/// How many more entries and items [_holdsKey] looks at: those past
+/// [_maxPreview] are never shown. Also ends the search in a structure that
+/// contains itself.
+int _unseen = 0;
+
+bool _holdsKey(Object? raw, List<RedactKey> keys) {
+  if (raw is Map<dynamic, dynamic>) {
+    for (final Object? key in raw.keys) {
+      if (--_unseen < 0) return false;
+      if (picks(keys, key) || _holdsKey(raw[key], keys)) return true;
+    }
+    return false;
+  }
+  if (raw is List<dynamic>) {
+    for (int i = 0; i < raw.length; i++) {
+      if (--_unseen < 0) return false;
+      if (_holdsKey(raw[i], keys)) return true;
+    }
+    return false;
+  }
+  // Any other iterable prints its last items after the first ones, however
+  // many are in between, so it is not searched: it counts as holding a key.
+  return raw is Iterable<dynamic>;
+}
 
 /// An exception thrown by user code, for an error message. Its text may quote
-/// data, so only its type is shown when [Urdume.redactValues] is on.
+/// data, so only its type is shown when [omitsOutsideText].
 String thrown(Object error) =>
-    Urdume.redactValues ? nameOf(error.runtimeType) : '$error';
+    omitsOutsideText ? nameOf(error.runtimeType) : '$error';
 
 /// The keys of a non-empty [map] for an error message: `"a", "b"`, or only
-/// how many there are when [Urdume.redactValues] is on.
+/// how many there are when values are hidden.
 String keysOf(Map<dynamic, dynamic> map) {
   final int count = map.length;
-  if (Urdume.redactValues) return count == 1 ? '1 key' : '$count keys';
+  if (_hides) return count == 1 ? '1 key' : '$count keys';
   // Stops as soon as the preview is full, however many keys there are.
   final StringBuffer keys = StringBuffer();
   for (final Object? key in map.keys) {
@@ -569,66 +880,222 @@ String kindOf(Object raw) => switch (raw) {
   _ => 'a ${nameOf(raw.runtimeType)}',
 };
 
-/// All-or-nothing list: `null` if any item can't be converted.
+/// All-or-nothing list: `null` if any item can't be converted. With a
+/// nullable [E], `null` items are kept.
 List<E>? _strictList<E>(Object raw) {
+  if (raw is! Iterable<Object?>) return null;
   final List<E> items = <E>[];
+  final bool keepsNull = null is E;
   // Lists (what `jsonDecode` produces) are read by index, without an
   // iterator.
-  if (raw is List<Object?>) {
+  if (raw is List<Object?> && !keepsNull) {
     for (int i = 0; i < raw.length; i++) {
       final E? value = convertHere<E>(raw[i]);
-      if (value == null) return null;
+      if (value == null) return _brokeList<E>(i, raw[i]);
       items.add(value);
     }
     return items;
   }
-  if (raw is! Iterable<Object?>) return null;
+  int i = 0;
   for (final Object? item in raw) {
     final E? value = convertHere<E>(item);
-    if (value == null) return null;
-    items.add(value);
+    if (value != null) {
+      items.add(value);
+    } else if (item == null && keepsNull) {
+      items.add(null as E);
+    } else {
+      return _brokeList<E>(i, item);
+    }
+    i++;
   }
   return items;
 }
 
-/// Points at the first item that broke [_strictList].
-UrdumeException? _explainList<E>(Object raw) {
-  if (raw is! Iterable<Object?>) return null;
-  int index = 0;
-  for (final Object? item in raw) {
-    if (convert<E>(item) == null) {
-      final String at = '[$index]';
-      if (item == null) {
-        return UrdumeException(at, 'is null, expected ${nameOf(E)}');
-      }
-      final UrdumeException nested = explain<E>(item);
-      return UrdumeException(
-        joinPath(at, nested.path),
-        nested.message,
-        hint: nested.hint,
-      );
-    }
-    index++;
-  }
+/// Records that [item], at [index], broke a list of [E] (see [_broke]).
+@pragma('vm:never-inline')
+@pragma('dart2js:noInline')
+List<E>? _brokeList<E>(int index, Object? item) {
+  _broke = _brokeAt<E>('[$index]', item);
   return null;
 }
 
-Map<String, dynamic>? _toStringDynamicMap(Map<dynamic, dynamic> map) {
-  final Map<String, dynamic> result = <String, dynamic>{};
-  for (final MapEntry<dynamic, dynamic> entry in map.entries) {
-    final Object? key = entry.key;
-    if (key is! String) return null;
-    result[key] = entry.value;
+/// [_strictList] as a set: repeated items are kept once.
+Set<E>? _strictSet<E>(Object raw) => _strictList<E>(raw)?.toSet();
+
+/// All-or-nothing map: `null` if any key or value can't be converted. A
+/// `null` value is kept when [V] is nullable.
+Map<K, V>? _strictMap<K, V>(Object raw) {
+  if (raw is! Map<dynamic, dynamic>) return null;
+  final Map<K, V> result = <K, V>{};
+  for (final MapEntry<dynamic, dynamic> entry in raw.entries) {
+    final K? key = convertHere<K>(entry.key);
+    if (key == null) {
+      _broke = _Broke<K>('${entry.key}', entry.key, isKey: true);
+      return null;
+    }
+    final Object? item = entry.value;
+    final V? value = convertHere<V>(item);
+    if (value == null && (item != null || null is! V)) {
+      _broke = _brokeAt<V>('${entry.key}', item);
+      return null;
+    }
+    result[key] = value as V;
   }
   return result;
 }
 
-Map<String, Object?>? _toStringObjectMap(Map<dynamic, dynamic> map) {
-  final Map<String, Object?> result = <String, Object?>{};
+// ── Nested types, built from the known ones ───────────────────────────────
+
+/// The known types by name, the parts a nested type is built from.
+final Map<String, _Shape<Object?>> _bases = <String, _Shape<Object?>>{};
+
+/// Types built by [_derive]. Dropped when the registry changes.
+final Set<Type> _derived = <Type>{};
+
+/// Types [_derive] could not build, so they are not tried again.
+final Set<Type> _unknown = <Type>{};
+
+/// The entry for [type]: registered, or built from known types.
+_Converter? _find(Type type) => _registry[type] ?? _build(type);
+
+/// [_derive] for a type not tried yet.
+@pragma('vm:never-inline')
+_Converter? _build(Type type) => _unknown.contains(type) ? null : _derive(type);
+
+/// Drops the built types: the parts they were made of may change.
+void _forgetDerived() {
+  for (final Type type in _derived) {
+    _registry.remove(type);
+    _names.remove(type);
+  }
+  _derived.clear();
+  _unknown.clear();
+  _lastType = null;
+  _forgetFailure();
+}
+
+/// Builds the entry of a nested type like `Map<String, List<User?>>` from
+/// its name, once.
+@pragma('vm:never-inline')
+_Converter? _derive(Type type) {
+  final _TypeName reader = _TypeName(nameOf(type));
+  final _Shape<Object?>? shape = reader.read();
+  if (shape != null && reader.done && shape.type == type) {
+    return _registry[type];
+  }
+  _unknown.add(type);
+  return null;
+}
+
+/// A type the registry can read, called [name] in messages, and the types
+/// built from it.
+final class _Shape<T> {
+  const _Shape(this.name);
+
+  final String name;
+
+  Type get type => T;
+
+  _Shape<T?> nullable() => _Shape<T?>(null is T ? name : '$name?');
+
+  _Shape<List<T>> list() {
+    final String list = 'List<$name>';
+    _learn<List<T>>(_strictList<T>, list);
+    return _Shape<List<T>>(list);
+  }
+
+  _Shape<Set<T>> set() {
+    final String set = 'Set<$name>';
+    _learn<Set<T>>(_strictSet<T>, set);
+    return _Shape<Set<T>>(set);
+  }
+
+  /// A map with keys of this type and values of [value]'s type.
+  _Shape<Object?> mapTo(_Shape<Object?> value) => value._valuesOf<T>(name);
+
+  _Shape<Map<K, T>> _valuesOf<K>(String key) {
+    final String map = 'Map<$key, $name>';
+    _learn<Map<K, T>>(_strictMap<K, T>, map);
+    return _Shape<Map<K, T>>(map);
+  }
+}
+
+/// Registers [convert] for `X` and `X?`, called [name] and `name?`, unless
+/// they already have one.
+void _learn<X>(_Converter convert, String name) {
+  for (final Type type in <Type>[X, _typeOf<X?>()]) {
+    if (_registry.containsKey(type)) continue;
+    _registry[type] = convert;
+    _names[type] = type == X ? name : '$name?';
+    _derived.add(type);
+  }
+}
+
+/// The names `List`, `Set` and `Map` have in type names. Release web builds
+/// minify them, so they are read from the platform.
+final String _listName = _outer(nameOf(_typeOf<List<Object?>>()));
+final String _setName = _outer(nameOf(_typeOf<Set<Object?>>()));
+final String _mapName = _outer(nameOf(_typeOf<Map<Object?, Object?>>()));
+
+String _outer(String name) {
+  final int open = name.indexOf('<');
+  return (open < 0 ? name : name.substring(0, open)).trim();
+}
+
+/// Reads a type name such as `Map<String, List<int>?>` into a [_Shape],
+/// registering the nested types on the way.
+final class _TypeName {
+  _TypeName(this.text);
+
+  final String text;
+  int _at = 0;
+
+  bool get done => _at == text.length;
+
+  _Shape<Object?>? read() {
+    final int start = _at;
+    while (_at < text.length && !'<>,?'.contains(text[_at])) {
+      _at++;
+    }
+    final String name = text.substring(start, _at).trim();
+    _Shape<Object?>? shape;
+    if (_at < text.length && text[_at] == '<') {
+      _at++;
+      final List<_Shape<Object?>> args = <_Shape<Object?>>[];
+      while (true) {
+        final _Shape<Object?>? arg = read();
+        if (arg == null || _at == text.length) return null;
+        args.add(arg);
+        // After an argument comes `,` or the closing `>`.
+        if (text[_at++] == '>') break;
+      }
+      shape =
+          _bases[text.substring(start, _at).trim()] ??
+          (name == _listName && args.length == 1
+              ? args[0].list()
+              : name == _setName && args.length == 1
+              ? args[0].set()
+              : name == _mapName && args.length == 2
+              ? args[0].mapTo(args[1])
+              : null);
+    } else {
+      shape = _bases[name];
+    }
+    if (shape != null && _at < text.length && text[_at] == '?') {
+      _at++;
+      return shape.nullable();
+    }
+    return shape;
+  }
+}
+
+/// [map] as a map with `String` keys, or `null` when a key is not one.
+Map<String, V>? _toStringMap<V>(Map<dynamic, dynamic> map) {
+  final Map<String, V> result = <String, V>{};
   for (final MapEntry<dynamic, dynamic> entry in map.entries) {
     final Object? key = entry.key;
     if (key is! String) return null;
-    result[key] = entry.value;
+    result[key] = entry.value as V;
   }
   return result;
 }
@@ -639,12 +1106,9 @@ const int _colon = 0x3A; // :
 const int _comma = 0x2C; // ,
 const int _space = 0x20;
 
-/// ISO 8601 first (the common case), then the HTTP and e-mail formats.
-///
-/// Both have a fast reader for their usual shape ([_isoDate], [_fixDate]),
-/// which skips the regular expressions [DateTime.tryParse] and [_httpDate]
-/// are built on. Whatever the fast readers do not recognize takes the same
-/// route as before, so the result is the same for every string.
+/// ISO 8601 first, then the HTTP and e-mail formats. [_isoDate] and
+/// [_fixDate] read the usual shapes without a regular expression. A field
+/// out of range (`2026-02-31`, `25:00`) makes the date invalid.
 DateTime? _dateTime(String s) {
   if (s.isEmpty) return null;
   // ISO 8601 starts with a digit or a sign; a name (weekday, month) cannot
@@ -653,7 +1117,7 @@ DateTime? _dateTime(String s) {
   if (first ^ 0x30 > 9 && first != _plus && first != _dash) {
     return _fixDate(s) ?? _httpDate(s);
   }
-  return _isoDate(s) ?? DateTime.tryParse(s) ?? _httpDate(s);
+  return _isoDate(s) ?? _otherIsoDate(s) ?? _httpDate(s);
 }
 
 /// The two digits at [i] and `i + 1` of [s] as a number, or `-1`.
@@ -673,9 +1137,7 @@ int _twoDigits(String s, int i) {
 /// ...followed by Z, +02:00, +0200 or +02
 /// ```
 ///
-/// Returns exactly what [DateTime.tryParse] returns for these strings, and
-/// `null` for anything else (other valid shapes included), which the caller
-/// then hands to [DateTime.tryParse].
+/// Returns `null` for any other shape, which goes to [DateTime.tryParse].
 DateTime? _isoDate(String s) {
   final int length = s.length;
   if (length < 10 || s.codeUnitAt(4) != _dash || s.codeUnitAt(7) != _dash) {
@@ -685,8 +1147,9 @@ DateTime? _isoDate(String s) {
   final int yearOfCentury = _twoDigits(s, 2);
   final int month = _twoDigits(s, 5);
   final int day = _twoDigits(s, 8);
-  if (century < 0 || yearOfCentury < 0 || month < 0 || day < 0) return null;
+  if (century < 0 || yearOfCentury < 0) return null;
   final int year = century * 100 + yearOfCentury;
+  if (!_validDay(year, month, day)) return null;
   if (length == 10) return DateTime(year, month, day);
 
   final int separator = s.codeUnitAt(10);
@@ -699,7 +1162,7 @@ DateTime? _isoDate(String s) {
   final int hour = _twoDigits(s, 11);
   int minute = _twoDigits(s, 14);
   final int second = _twoDigits(s, 17);
-  if (hour < 0 || minute < 0 || second < 0) return null;
+  if (!_validTime(hour, minute, second)) return null;
 
   // Fraction of a second: the first six digits are the microseconds, the
   // rest is beyond DateTime's precision.
@@ -744,14 +1207,14 @@ DateTime? _isoDate(String s) {
   } else if (zone == _plus || zone == _dash) {
     if (i + 3 > length) return null;
     final int zoneHours = _twoDigits(s, i + 1);
-    if (zoneHours < 0) return null;
+    if (zoneHours < 0 || zoneHours > 23) return null;
     i += 3;
     int zoneMinutes = 0;
     if (i < length) {
       if (s.codeUnitAt(i) == _colon) i++;
       if (i + 2 != length) return null;
       zoneMinutes = _twoDigits(s, i);
-      if (zoneMinutes < 0) return null;
+      if (zoneMinutes < 0 || zoneMinutes > 59) return null;
     }
     final int offset = zoneHours * 60 + zoneMinutes;
     minute += zone == _dash ? offset : -offset;
@@ -768,6 +1231,52 @@ DateTime? _isoDate(String s) {
     millisecond,
     microsecond,
   );
+}
+
+/// Whether [month] and [day] exist in [year]. `-1` (not digits) never does.
+@pragma('vm:prefer-inline')
+bool _validDay(int year, int month, int day) =>
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    (day <= 28 || day <= _daysIn(year, month));
+
+/// Whether a time of day is in range. `-1` (not digits) never is.
+@pragma('vm:prefer-inline')
+bool _validTime(int hour, int minute, int second) =>
+    hour >= 0 &&
+    hour <= 23 &&
+    minute >= 0 &&
+    minute <= 59 &&
+    second >= 0 &&
+    second <= 59;
+
+int _daysIn(int year, int month) => switch (month) {
+  2 => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28,
+  4 || 6 || 9 || 11 => 30,
+  _ => 31,
+};
+
+/// The format of [DateTime.parse].
+final RegExp _iso = RegExp(
+  r'^([+-]?\d{4,6})-?(\d\d)-?(\d\d)'
+  r'(?:[ T](\d\d)(?::?(\d\d)(?::?(\d\d)(?:[.,](\d+))?)?)?'
+  r'( ?[zZ]| ?([-+])(\d\d)(?::?(\d\d))?)?)?$',
+);
+
+/// [DateTime.tryParse] for the shapes [_isoDate] does not read, or `null`
+/// when a field is out of range.
+DateTime? _otherIsoDate(String s) {
+  final RegExpMatch? m = _iso.firstMatch(s);
+  if (m == null) return null;
+  int field(int group) => int.parse(m[group] ?? '0');
+  if (!_validDay(field(1), field(2), field(3)) ||
+      !_validTime(field(4), field(5), field(6)) ||
+      field(10) > 23 ||
+      field(11) > 59) {
+    return null;
+  }
+  return DateTime.tryParse(s);
 }
 
 /// Reads the one format HTTP servers must send (RFC 9110 "IMF-fixdate"),
@@ -897,9 +1406,72 @@ DateTime? _utc(
   return zone.startsWith('-') ? time.add(offset) : time.subtract(offset);
 }
 
-/// [num.tryParse], which tries an `int` first and then a `double`. No `int`
+/// [int.tryParse] of [s] trimmed, decimal only. Plain decimal text (`42`,
+/// `-7`) is read straight from the characters; up to 15 digits, so it is
+/// exact on the web.
+int? _int(String s) {
+  final int length = s.length;
+  if (length == 0 || length > 15) return int.tryParse(s.trim(), radix: 10);
+  final int start = s.codeUnitAt(0) == 0x2D ? 1 : 0; // -
+  if (start == length) return null;
+  int value = 0;
+  for (int i = start; i < length; i++) {
+    final int digit = s.codeUnitAt(i) ^ 0x30;
+    if (digit > 9) return int.tryParse(s.trim(), radix: 10);
+    value = value * 10 + digit;
+  }
+  return start == 1 ? -value : value;
+}
+
+/// [num.tryParse], decimal only: an `int` first, then a `double`. No `int`
 /// has a decimal point, so with one the first try is skipped.
-num? _num(String s) => s.contains('.') ? double.tryParse(s) : num.tryParse(s);
+num? _num(String s) => s.contains('.')
+    ? double.tryParse(s)
+    : int.tryParse(s, radix: 10) ?? double.tryParse(s);
+
+/// `true` for `"true"` and `"1"`, `false` for `"false"` and `"0"`, in any
+/// case and trimmed, else `null`.
+bool? _bool(String s) {
+  final bool? word = _boolWord(s);
+  if (word != null) return word;
+  final String trimmed = s.trim();
+  return trimmed.length == s.length ? null : _boolWord(trimmed);
+}
+
+/// [_bool] of untrimmed text, without allocating.
+bool? _boolWord(String s) {
+  switch (s.length) {
+    case 1:
+      final int c = s.codeUnitAt(0);
+      return c == 0x31 ? true : (c == 0x30 ? false : null); // 1, 0
+    case 4:
+      // `| 0x20` turns an ASCII upper case letter into lower case.
+      return (s.codeUnitAt(0) | 0x20) == 0x74 && // t
+              (s.codeUnitAt(1) | 0x20) == 0x72 && // r
+              (s.codeUnitAt(2) | 0x20) == 0x75 && // u
+              (s.codeUnitAt(3) | 0x20) ==
+                  0x65 // e
+          ? true
+          : null;
+    case 5:
+      return (s.codeUnitAt(0) | 0x20) == 0x66 && // f
+              (s.codeUnitAt(1) | 0x20) == 0x61 && // a
+              (s.codeUnitAt(2) | 0x20) == 0x6C && // l
+              (s.codeUnitAt(3) | 0x20) == 0x73 && // s
+              (s.codeUnitAt(4) | 0x20) ==
+                  0x65 // e
+          ? false
+          : null;
+  }
+  return null;
+}
+
+/// [d] as an `int`, or `null` when it is outside the 64-bit range.
+int? _toInt(double d) =>
+    d >= -9223372036854775808.0 && d < 9223372036854775808.0 ? d.toInt() : null;
+
+/// [BigInt.tryParse] of [s] trimmed, decimal only.
+BigInt? _bigInt(String s) => BigInt.tryParse(s.trim(), radix: 10);
 
 /// Largest absolute epoch in milliseconds that [DateTime] accepts.
 const int _maxEpochMilliseconds = 8640000000000000;
@@ -907,18 +1479,27 @@ const int _maxEpochMilliseconds = 8640000000000000;
 /// The built-in converters.
 ///
 /// Raw non-finite doubles never reach them: [convert] rejects those first.
-Map<Type, _Entry> _builtIns() {
-  final Map<Type, _Entry> map = <Type, _Entry>{};
-  void put<T>(_Converter convert) => _install<T>(map, convert);
+Map<Type, _Converter> _builtIns() {
+  final Map<Type, _Converter> map = <Type, _Converter>{};
+  // Read as they are, with no converter: parts for nested types.
+  _bases[nameOf(_typeOf<dynamic>())] = const _Shape<dynamic>('dynamic');
+  _bases[nameOf(Object)] = const _Shape<Object>('Object');
+  _names[_typeOf<dynamic>()] = 'dynamic';
+  _names[Object] = 'Object';
+  _names[_typeOf<Object?>()] = 'Object?';
+  void put<T>(String name, _Converter convert) =>
+      _install<T>(map, convert, name);
 
   put<int>(
+    'int',
     (raw) => switch (raw) {
-      final num n => n.toInt(),
-      final String s => int.tryParse(s.trim()),
+      final double d => _toInt(d),
+      final String s => _int(s),
       _ => null,
     },
   );
   put<double>(
+    'double',
     (raw) => switch (raw) {
       final num n => n.toDouble(),
       final String s => switch (double.tryParse(s.trim())) {
@@ -930,6 +1511,7 @@ Map<Type, _Entry> _builtIns() {
   );
   // Every num already is a num, so only strings reach this converter.
   put<num>(
+    'num',
     (raw) => switch (raw) {
       final String s => switch (_num(s.trim())) {
         final num n when n.isFinite => n,
@@ -939,19 +1521,17 @@ Map<Type, _Entry> _builtIns() {
     },
   );
   put<bool>(
+    'bool',
     (raw) => switch (raw) {
-      final String s => switch (s.trim().toLowerCase()) {
-        'true' => true,
-        'false' => false,
-        _ => null,
-      },
+      final String s => _bool(s),
       1 => true,
       0 => false,
       _ => null,
     },
   );
-  put<String>((raw) => raw is num ? raw.toString() : null);
+  put<String>('String', (raw) => raw is num ? raw.toString() : null);
   put<DateTime>(
+    'DateTime',
     (raw) => switch (raw) {
       final String s => _dateTime(s.trim()),
       // Epoch is an instant: read it as UTC, like an ISO string ending in Z.
@@ -960,12 +1540,27 @@ Map<Type, _Entry> _builtIns() {
       _ => null,
     },
   );
-  put<Uri>((raw) => raw is String ? Uri.tryParse(raw.trim()) : null);
+  put<Uri>('Uri', (raw) {
+    if (raw is! String) return null;
+    final String text = raw.trim();
+    return text.isEmpty ? null : Uri.tryParse(text);
+  });
+  put<BigInt>(
+    'BigInt',
+    (raw) => switch (raw) {
+      final int n => BigInt.from(n),
+      final double d when d % 1 == 0 => BigInt.from(d),
+      final String s => _bigInt(s),
+      _ => null,
+    },
+  );
   put<Map<String, dynamic>>(
-    (raw) => raw is Map ? _toStringDynamicMap(raw) : null,
+    'Map<String, dynamic>',
+    (raw) => raw is Map ? _toStringMap<dynamic>(raw) : null,
   );
   put<Map<String, Object?>>(
-    (raw) => raw is Map ? _toStringObjectMap(raw) : null,
+    'Map<String, Object?>',
+    (raw) => raw is Map ? _toStringMap<Object?>(raw) : null,
   );
   return map;
 }

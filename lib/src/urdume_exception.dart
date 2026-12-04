@@ -31,7 +31,8 @@ final class UrdumeException implements Exception {
   /// Why reading or converting the value failed, e.g.
   /// `is null, expected String` or `expected int, got String `abc``.
   ///
-  /// Values are quoted unless `Urdume.redactValues` is on.
+  /// Values are quoted unless `Urdume.redactValues` or `Urdume.redactKeys`
+  /// hides them.
   final String message;
 
   /// How to avoid the failure, when there is an obvious way. `required` sets

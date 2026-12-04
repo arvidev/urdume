@@ -107,9 +107,7 @@ void main() {
         isA<UrdumeException>().having(
           (e) => e.message,
           'message',
-          // The type name is the platform's: `List<int>` on the VM,
-          // `JSArray<int>` when compiled to JavaScript.
-          'expected a JSON object, got ${data['list'].runtimeType} `[1, 2]`',
+          'expected a JSON object, got List `[1, 2]`',
         ),
       ),
     );

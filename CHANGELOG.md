@@ -1,3 +1,44 @@
+## 1.2.0
+
+Some reads behave differently: see Changed.
+
+### Added
+
+- A shorter read: call the map or the value, `data<String>('user.name')`
+  or `data('user')<String>('name')`. A single key reads like `get` and a
+  path like `getPath`.
+- `get` reads lists, sets and maps nested at any depth:
+  `Map<String, List<User?>>`, `Set<String>`, `Map<int, Role>`.
+- `BigInt` as a built-in type, and `bool` from `"1"` and `"0"`.
+- `staticDecode()` on a JSON `String` and on UTF-8 bytes (`Uint8List`), and
+  `decodeIsolated()`, which decodes in another isolate (on the web, on the
+  current thread).
+- `isAbsent` tells a missing key from one that holds `null`.
+- `Urdume.redactKeys` and `RedactKey` hide the values of the keys you pick
+  in error messages. Also set with `--dart-define=urdume.redactKeys=...`.
+- A short-lived context: `decodeInContext`, `storeInContext`,
+  `Urdume.readContext<T>`, `removeContext`, `clearContext`,
+  `autoDisposeContext`.
+- `registerEnum` reads numeric codes. `name:` in `register`,
+  `registerModel` and `registerEnum`. `reason:` in `where`.
+
+### Changed
+
+- With a nullable type, JSON `null` is a valid value, and lists and maps
+  keep `null` items.
+- `required` throws on an absent key also with a nullable type.
+- `getAny` picks the first key that holds a value, then the first that
+  holds `null`.
+- Stricter: `int` rejects a `double` outside the 64-bit range, `int` and
+  `num` read only decimal text, ISO dates reject a field out of range, and
+  an empty `Uri` is invalid.
+- A `TypeError` in a converter, `fromJson`, reader, `parse` or `where`
+  makes the value invalid, like an `Exception`.
+- An invalid `RedactKey.regex` pattern hides the value instead of throwing.
+- Messages name built-in types and JSON values the same on every
+  platform, `parse` says what it threw, and a failed conversion is
+  explained without running the converter again.
+
 ## 1.1.2
 
 ### Fixed
@@ -58,29 +99,19 @@ used to be invalid, now read as dates.
 
 ### Changed
 
-- Missing values now say `is null` (the key holds JSON `null`) or
-  `is missing` plus where the path stopped: `(owner.address is null)`,
-  `(no key "email" in user, which has "name", "mail")`,
-  `(no index 5 in members, which has 3 items)`,
-  `(text is a string, not a JSON object)`. Before, both read
-  `is missing or null, expected T`.
-- Faster: single fields and `getPath`. `getPath` walks the raw JSON and
-  builds only the final value, and `map.get` no longer wraps the map first.
+- Missing values say `is null` (the key holds JSON `null`) or `is missing`
+  and where the path stopped, e.g. `(owner.address is null)`. Before, both
+  read `is missing or null, expected T`.
+- Faster: single fields and `getPath`.
 - Slower: throwing on a missing value, which now explains where the path
   stopped.
 
 ## 1.0.1
 
-Faster reads with less memory.
+### Changed
 
-- Navigating no longer builds path strings: a value keeps its key and parent,
-  and the path is built only for errors, the observer and `.path`. Each step
-  now allocates one record instead of a record, a string and a closure.
-- Values that already have the requested type skip the registry lookup.
-- `getPath` splits paths without per-character strings and remembers the
-  last 64 paths.
-- Faster: every read, and most of all `items` and `entries` over large
-  lists.
+- Faster, with less memory: every read, and most of all `items` and
+  `entries` over large lists.
 
 ## 1.0.0
 

@@ -88,10 +88,13 @@ void main() {
     });
 
     test('what a converter or a reader threw', () {
-      Urdume.register<Money>((raw) => throw FormatException('bad money: $raw'));
+      Urdume.register<Money>(
+        (raw) => throw FormatException('bad money: $raw'),
+        name: 'Money',
+      );
       expect(
         messageOf(() => data.get<Money>('email').required),
-        'expected Money, got String (value hidden), threw FormatException',
+        'expected Money, got String (value hidden), threw ${const FormatException().runtimeType}',
       );
       final List<UrdumeFailure> failures = <UrdumeFailure>[];
       Urdume.onFailure = failures.add;
@@ -99,8 +102,8 @@ void main() {
           .get('user')
           .entries<String>((v) => throw FormatException('bad ${v.raw}'));
       expect(failures.map((f) => f.error.message), [
-        'skipped, the reader threw FormatException',
-        'skipped, the reader threw FormatException',
+        'skipped, the reader threw ${const FormatException().runtimeType}',
+        'skipped, the reader threw ${const FormatException().runtimeType}',
       ]);
     });
 
