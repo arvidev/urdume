@@ -19,13 +19,25 @@ void main() {
       expect(as<int>('-12'), -12);
       expect(as<int>('+12'), 12);
       expect(as<int>('  12\n'), 12);
-      expect(as<int>('0x1F'), 31, reason: 'int.tryParse accepts hex');
+    });
+
+    test('rejects a double outside the 64-bit range', () {
+      // On the web every whole number is an int already, read as it is.
+      if (identical(0, 0.0)) return;
+      expect(as<int>(12345678901234567890.0), isNull);
+      expect(as<int>(1e300), isNull);
+      expect(as<int>(-1e300), isNull);
+      expect(as<int>(9223372036854775808.0), isNull);
+      expect(as<int>(-9223372036854775808.0), lessThan(0));
+      expect(as<int>(9223372036854774784.0), 9223372036854774784);
     });
 
     test('rejects non-integer strings, non-finite numbers and other types', () {
       for (final Object raw in <Object>[
         '3.5',
         '1e3',
+        '0x1F',
+        '-0x1F',
         '',
         '   ',
         'abc',
@@ -37,6 +49,34 @@ void main() {
         <String, dynamic>{'a': 1},
       ]) {
         expect(as<int>(raw), isNull, reason: '$raw');
+      }
+    });
+
+    test('reads strings like int.tryParse of the trimmed text, base 10', () {
+      for (final String raw in <String>[
+        '0',
+        '7',
+        '007',
+        '-0',
+        '-',
+        '--1',
+        '1-',
+        '+',
+        '12a',
+        '١٢', // Arabic-Indic digits
+        '/',
+        ':',
+        ' -5 ',
+        '999999999999999', // 15 digits
+        '-99999999999999', // 15 characters
+        '1234567890123456', // 16 digits
+        '-1234567890123456',
+        '9007199254740993',
+      ]) {
+        final int? expected = int.tryParse(raw.trim(), radix: 10);
+        final int? actual = as<int>(raw);
+        expect(actual, expected, reason: raw);
+        expect(actual?.isNegative, expected?.isNegative, reason: raw);
       }
     });
   });
@@ -79,6 +119,14 @@ void main() {
       expect(as<num>(' 2.5 '), 2.5);
     });
 
+    test('reads only decimal text', () {
+      expect(as<num>('0x1F'), isNull);
+      expect(as<num>('-0x1F'), isNull);
+      expect(as<num>('31'), 31);
+      expect(as<num>('1e3'), 1000.0);
+      expect(as<num>('99999999999999999999'), 1e20);
+    });
+
     test('rejects non-finite values and other types', () {
       for (final Object raw in <Object>[
         double.nan,
@@ -104,6 +152,12 @@ void main() {
       expect(as<bool>(0), isFalse);
       expect(as<bool>(1.0), isTrue);
       expect(as<bool>(0.0), isFalse);
+      expect(as<bool>('1'), isTrue);
+      expect(as<bool>('0'), isFalse);
+      expect(as<bool>(' 1\n'), isTrue);
+      expect(as<bool>('\u00A00 '), isFalse);
+      expect(as<bool>('\ttRuE'), isTrue);
+      expect(as<bool>('FaLsE\u2028'), isFalse);
     });
 
     test('rejects anything else', () {
@@ -113,9 +167,16 @@ void main() {
         0.5,
         'yes',
         'no',
-        '1',
-        '0',
+        '01',
+        '1.0',
+        '2',
+        'tru',
+        'truee',
+        'fals',
+        'trUe!',
+        ' t rue',
         '',
+        '   ',
         <dynamic>[],
       ]) {
         expect(as<bool>(raw), isNull, reason: '$raw');
@@ -250,6 +311,54 @@ void main() {
     });
   });
 
+  group('BigInt', () {
+    test('accepts ints, whole doubles and decimal integer strings', () {
+      expect(as<BigInt>(7), BigInt.from(7));
+      expect(as<BigInt>(-7), BigInt.from(-7));
+      expect(as<BigInt>(1e20), BigInt.parse('100000000000000000000'));
+      expect(as<BigInt>(2.0), BigInt.two);
+      expect(
+        as<BigInt>(' 123456789012345678901234567890 '),
+        BigInt.parse('123456789012345678901234567890'),
+      );
+      expect(as<BigInt>('-5'), BigInt.from(-5));
+      expect(as<BigInt>('+5'), BigInt.from(5));
+      expect(as<BigInt>(BigInt.one), BigInt.one);
+    });
+
+    test('rejects fractions, other text and other types', () {
+      for (final Object raw in <Object>[
+        1.5,
+        double.nan,
+        double.infinity,
+        '1.5',
+        '1e3',
+        '0x1F',
+        'abc',
+        '',
+        true,
+        <dynamic>[1],
+      ]) {
+        expect(as<BigInt>(raw), isNull, reason: '$raw');
+      }
+    });
+
+    test('works nullable and in lists', () {
+      expect(as<BigInt?>('3'), BigInt.from(3));
+      expect(as<List<BigInt>>(<dynamic>[1, '2']), [BigInt.one, BigInt.two]);
+      expect(
+        () => UrdumeValue<List<BigInt>>(<dynamic>[1, 'x']).required,
+        throwsA(
+          isA<UrdumeException>().having(
+            (e) => e.toString(),
+            'text',
+            'UrdumeException at [1]: expected BigInt, got String `x`',
+          ),
+        ),
+      );
+    });
+  });
+
   group('Uri', () {
     test('accepts absolute and relative strings (trimmed)', () {
       expect(
@@ -258,10 +367,11 @@ void main() {
       );
       expect(as<Uri>('path/to/file'), Uri.parse('path/to/file'));
       expect(as<Uri>(' https://dart.dev '), Uri.parse('https://dart.dev'));
-      expect(as<Uri>(''), Uri());
     });
 
-    test('rejects malformed strings and non-strings', () {
+    test('rejects empty, blank and malformed strings and non-strings', () {
+      expect(as<Uri>(''), isNull);
+      expect(as<Uri>('  \n'), isNull);
       expect(as<Uri>('::not valid uri::'), isNull);
       expect(as<Uri>('http://[::1'), isNull);
       expect(as<Uri>(42), isNull);
@@ -340,12 +450,14 @@ void main() {
       expect(as<List<int>>(ids), same(ids));
     });
 
-    test('nested lists need items or a custom converter', () {
+    test('nested lists are read too, or with items for leniency', () {
       expect(
         as<List<List<int>>>(<dynamic>[
           <dynamic>[1],
         ]),
-        isNull,
+        [
+          [1],
+        ],
       );
       expect(
         UrdumeValue<dynamic>(<dynamic>[

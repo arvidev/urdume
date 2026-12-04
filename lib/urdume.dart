@@ -14,6 +14,7 @@
 /// root.get<int>('age').optional;               // null if missing, throws if invalid
 /// root.get('user').get<String>('name').orNull; // nested
 /// root.getPath<String>('user.name').orNull;    // same, as a path
+/// root<String>('user.name').orNull;            // same, shorter
 /// root.get('users').at(0).get<int>('id').orNull;
 /// root.get('ids').items<int>().or(const []);   // skips invalid items
 /// root.get('byId').mapOf<int, User>().or({});  // keys converted too
@@ -27,19 +28,26 @@
 ///
 /// * [UrdumeValue]: a value read from JSON, with its terminals (`orNull`,
 ///   `or`, `orElse`, `required`, `optional`), navigation (`get`, `getAny`,
-///   `getPath`, `at`) and transforms (`to`, `parse`, `where`, `items`,
+///   `getPath`, `at`, and calling it with a key or path) and transforms (`to`, `parse`, `where`, `items`,
 ///   `entries`, `mapOf`).
 /// * [UrdumeOnlyInt]: `onlyInt`, which rejects decimals instead of
 ///   truncating them.
-/// * [UrdumeGet]: `get`, `getAny` and `getPath` straight on any `Map`.
-/// * [UrdumeDecode]: `.decode` on a JSON `String`.
+/// * [UrdumeGet]: `get`, `getAny`, `getPath`, `call` and `storeInContext`
+///   on any `Map`.
+/// * [UrdumeDecode]: `.decode`, `staticDecode`, `decodeIsolated` and
+///   `decodeInContext` on a JSON `String`.
+/// * [UrdumeDecodeBytes]: `staticDecode` on UTF-8 JSON bytes (`Uint8List`).
 /// * [UrdumeException]: thrown by `required` and `optional`, with the path,
 ///   the reason (where a missing path stopped) and a hint.
 /// * [Urdume]: the registry of converters, [Urdume.onFailure] to observe
-///   failed reads (for logs and monitoring) as [UrdumeFailure]s, and
-///   [Urdume.redactValues] to keep JSON values out of error messages.
+///   failed reads (for logs and monitoring) as [UrdumeFailure]s,
+///   [Urdume.redactValues] and [Urdume.redactKeys] to keep JSON values out
+///   of error messages, and [Urdume.readContext] for the context.
+/// * [RedactKey]: a rule for [Urdume.redactKeys], such as an exact key or
+///   every key that contains a text.
 library;
 
+export 'src/redact_key.dart';
 export 'src/urdume.dart' show Urdume;
 export 'src/urdume_exception.dart';
 export 'src/urdume_failure.dart';

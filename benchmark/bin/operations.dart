@@ -162,6 +162,10 @@ final Map<String, int Function()> cases = <String, int Function()>{
       json.getPath<String>('owner.nope.city').orNull?.length ?? 1,
   'value.getPath (2 levels)': () =>
       root.getPath<String>('owner.name').or('').length,
+  'call (1 level)': () => json<int>('id').or(0),
+  'call (3 levels)': () => json<String>('owner.address.city').or('').length,
+  'call.call.call (3 levels)': () =>
+      json('owner')('address')<String>('city').or('').length,
   'at<int>': () => json.get('ids').at<int>(5).or(0),
   'getAny (second key)': () => json.getAny<int>(['ID', 'id']).or(0),
   'getAny (first key)': () => json.getAny<int>(['id', 'ID']).or(0),

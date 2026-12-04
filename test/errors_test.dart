@@ -48,9 +48,9 @@ Matcher fails(String path, Object message) => throwsA(
 void main() {
   setUp(() {
     Urdume.reset();
-    Urdume.registerEnum(Role.values);
-    Urdume.registerModel(User.fromJson);
-    Urdume.registerModel(Team.fromJson);
+    Urdume.registerEnum(Role.values, name: 'Role');
+    Urdume.registerModel(User.fromJson, name: 'User');
+    Urdume.registerModel(Team.fromJson, name: 'Team');
   });
 
   tearDown(Urdume.reset);
@@ -132,14 +132,8 @@ void main() {
       for (int i = 0; i < messages.length; i++) {
         final int depth = i % 70 + 1;
         final String name = '${'List<' * depth}int${'>' * depth}';
-        // Only List<int> has a converter; the deeper ones say so.
-        expect(
-          messages[i],
-          depth == 1
-              ? 'expected $name, got String `x`'
-              : 'expected $name, got String `x` '
-                    '(no converter registered for $name; see Urdume.register)',
-        );
+        // Nested lists are built from List<int>, at any depth.
+        expect(messages[i], 'expected $name, got String `x`');
       }
       expect(
         () => UrdumeValue<int>('x').required,
@@ -164,7 +158,10 @@ void main() {
     test('unknown types get a hint to register them', () {
       expect(
         () => <String, dynamic>{'d': 1}.get<Duration>('d').required,
-        fails('d', 'no converter registered for Duration; see Urdume.register'),
+        fails(
+          'd',
+          'no converter registered for $Duration; see Urdume.register',
+        ),
       );
       expect(
         () => <String, dynamic>{
@@ -175,7 +172,10 @@ void main() {
     });
 
     test('converters that throw explain what they threw', () {
-      Urdume.register<Money>((raw) => throw const FormatException('bad money'));
+      Urdume.register<Money>(
+        (raw) => throw const FormatException('bad money'),
+        name: 'Money',
+      );
       expect(
         () => UrdumeValue<Money>(5).required,
         fails(
@@ -189,6 +189,98 @@ void main() {
     test('converters that throw an Error fail loudly, right away', () {
       Urdume.register<Money>((raw) => throw StateError('bug'));
       expect(() => UrdumeValue<Money>(5), throwsStateError);
+    });
+
+    test(
+      'a TypeError, as from a cast in fromJson, makes the value invalid',
+      () {
+        Urdume.registerModel<Money>(
+          (json) => Money(json['cents'] as int),
+          name: 'Money',
+        );
+        final Map<String, dynamic> data = {
+          'price': {'cents': 'x'},
+          'prices': [
+            {'cents': 1},
+            {'cents': 'x'},
+          ],
+        };
+        expect(data.get<Money>('price').orNull, isNull);
+        expect(data.get<Money>('price').or(const Money(0)).cents, 0);
+        expect(
+          () => data.get<Money>('price').required,
+          fails('price', 'expected Money, got Map `{cents: x}`, threw '),
+        );
+        expect(data.get('prices').items<Money>().required, hasLength(1));
+        expect(
+          () => data.get<List<Money>>('prices').required,
+          fails('prices[1]', 'expected Money, got Map `{cents: x}`, threw '),
+        );
+        Urdume.redactValues = true;
+        expect(
+          () => data.get<Money>('price').required,
+          fails(
+            'price',
+            allOf(contains('(value hidden), threw '), isNot(contains("'x'"))),
+          ),
+        );
+      },
+    );
+
+    test('names given at registration are used in messages', () {
+      Urdume.register<Money>((raw) => null, name: 'Cash');
+      Urdume.registerModel<User>(User.fromJson, name: 'Person', replace: true);
+      Urdume.registerEnum(Role.values, name: 'Kind', replace: true);
+      final Map<String, dynamic> data = {'n': 5, 'l': 'x'};
+      expect(
+        () => data.get<Money>('n').required,
+        fails('n', 'expected Cash, got int `5`'),
+      );
+      expect(
+        () => data.get<User>('n').required,
+        fails('n', 'expected Person, got int `5`'),
+      );
+      expect(
+        () => data.get<List<Role?>?>('n').required,
+        fails('n', 'expected List<Kind?>?, got int `5`'),
+      );
+      expect(
+        () => data.get<Map<String, List<User>?>>('l').required,
+        fails('l', 'expected Map<String, List<Person>?>, got String `x`'),
+      );
+      expect(
+        () => data.get<Map<String, List<User>?>>('missing').required,
+        fails('missing', 'is missing, expected Map<String, List<Person>?>'),
+      );
+    });
+
+    test('built-in types and JSON values have the same names everywhere', () {
+      final Map<String, dynamic> data = {
+        'm': {'a': 1},
+        'l': [1],
+        'd': 1.5,
+        'b': true,
+      };
+      expect(
+        () => data.get<int>('m').required,
+        fails('m', 'expected int, got Map `{a: 1}`'),
+      );
+      expect(
+        () => data.get<DateTime>('l').required,
+        fails('l', 'expected DateTime, got List `[1]`'),
+      );
+      expect(
+        () => data.get<Map<String, List<int>?>>('b').required,
+        fails('b', 'expected Map<String, List<int>?>, got bool `true`'),
+      );
+      expect(
+        () => data.get<Uri>('d').required,
+        fails('d', 'expected Uri, got double `1.5`'),
+      );
+      expect(
+        () => data.get<Map<String, dynamic>>('l').required,
+        fails('l', 'expected Map<String, dynamic>, got List `[1]`'),
+      );
     });
   });
 
@@ -294,15 +386,78 @@ void main() {
         () => UrdumeValue<Money>('x').required,
         throwsA(isA<UrdumeException>()),
       );
-      expect(calls, 4, reason: 'one read plus one explanation');
+      expect(calls, 3, reason: 'the explanation reuses the failed read');
+    });
+
+    test('a failed conversion is explained without converting again', () {
+      int calls = 0;
+      Urdume.registerModel<Money>((json) {
+        calls++;
+        return Money(json.get<int>('cents').required);
+      }, name: 'Money');
+      final Map<String, dynamic> data = {
+        'one': {'cents': 'x'},
+        'list': [
+          {'cents': 1},
+          {'cents': 'x'},
+        ],
+        'map': {
+          'a': {'cents': 'x'},
+        },
+      };
+      expect(
+        () => data.get<Money>('one').required,
+        fails('one.cents', 'expected int, got String `x`'),
+      );
+      expect(calls, 1);
+      calls = 0;
+      expect(
+        () => data.get<List<Money>>('list').required,
+        fails('list[1].cents', 'expected int, got String `x`'),
+      );
+      expect(calls, 2);
+      calls = 0;
+      expect(
+        () => data.get<Map<String, Money>>('map').required,
+        fails('map.a.cents', 'expected int, got String `x`'),
+      );
+      expect(calls, 1);
+      calls = 0;
+      expect(
+        () => data.get<List<List<Money>>>('list').required,
+        fails('list[0]', 'expected List<Money>, got Map'),
+      );
+    });
+
+    test('a later failure does not change the explanation', () {
+      Urdume.register<Money>(
+        (raw) => throw FormatException('bad $raw'),
+        name: 'Money',
+      );
+      final UrdumeValue<Money> first = UrdumeValue<Money>(1);
+      final UrdumeValue<List<int>> second = UrdumeValue<List<int>>(['x']);
+      expect(UrdumeValue<Money>(2).orNull, isNull);
+      expect(UrdumeValue<List<int>>(['y']).orNull, isNull);
+      expect(
+        () => first.required,
+        fails('', 'expected Money, got int `1`, threw FormatException: bad 1'),
+      );
+      expect(
+        () => second.required,
+        fails('[0]', 'expected int, got String `x`'),
+      );
     });
   });
 
   group('nullable T', () {
     test(
-      'required returns null when missing but still throws when invalid',
+      'required returns null for JSON null but throws when absent or invalid',
       () {
-        expect(<String, dynamic>{}.get<int?>('n').required, isNull);
+        expect(<String, dynamic>{'n': null}.get<int?>('n').required, isNull);
+        expect(
+          () => <String, dynamic>{}.get<int?>('n').required,
+          fails('n', 'is missing, expected int? (no key "n" in the object'),
+        );
         expect(
           () => <String, dynamic>{'n': 'abc'}.get<int?>('n').required,
           fails('n', 'expected int?, got String `abc`'),

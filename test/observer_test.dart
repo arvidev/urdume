@@ -73,7 +73,7 @@ void main() {
       data.get<int>('nope').orElse(() => 0);
       data.get<int>('nope').optional;
       data.get<int>('nil').optional;
-      data.get<int?>('nope').required;
+      data.get<int?>('nil').required;
       expect(failures, isEmpty);
       expect(
         () => data.get<int>('nil').required,
@@ -117,15 +117,22 @@ void main() {
       data
           .get('scores')
           .entries<int>((_) => throw const FormatException('nope'));
-      expect(failures.map((f) => '${f.error.path}: ${f.error.message}'), [
-        'users[1].name: is missing, expected String '
-            '(no key "name" in users[1], which has "age")',
-        'ids[0]: skipped, the reader returned null',
-        'ids[1]: skipped, the reader returned null',
-        'ids[2]: skipped, the reader returned null',
-        'scores.a: skipped, the reader threw FormatException: nope',
-        'scores.b: skipped, the reader threw FormatException: nope',
+      data.get('scores').mapOf<String, int>((v) => v.raw as int);
+      expect(failures.skip(6).map((f) => f.error.message), [
+        startsWith('skipped, the reader threw '),
       ]);
+      expect(
+        failures.take(6).map((f) => '${f.error.path}: ${f.error.message}'),
+        [
+          'users[1].name: is missing, expected String '
+              '(no key "name" in users[1], which has "age")',
+          'ids[0]: skipped, the reader returned null',
+          'ids[1]: skipped, the reader returned null',
+          'ids[2]: skipped, the reader returned null',
+          'scores.a: skipped, the reader threw FormatException: nope',
+          'scores.b: skipped, the reader threw FormatException: nope',
+        ],
+      );
     });
   });
 
@@ -230,7 +237,7 @@ void main() {
     });
 
     test('getAny tries candidates without reporting them', () {
-      expect(data.getAny<int>(['age', 'ok']).required, 7);
+      expect(data.getAny<int>(['nope', 'nil', 'ok']).required, 7);
       expect(failures, isEmpty);
     });
 

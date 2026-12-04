@@ -355,7 +355,13 @@ void main() {
         payload.getAny<String>(['first_name', 'firstName']).path,
         'firstName',
       );
-      expect(payload.getAny<int>(['bad_age', 'age']).required, 30);
+      expect(payload.getAny<int>(['missing', 'age']).required, 30);
+      expect(
+        () => payload.getAny<int>(['bad_age', 'age']).required,
+        throwsA(
+          isA<UrdumeException>().having((e) => e.path, 'path', 'bad_age'),
+        ),
+      );
       expect(
         () => payload.getAny<int>(['only_bad', 'missing']).optional,
         throwsA(
@@ -419,7 +425,7 @@ void main() {
   });
 
   group('transforming', () {
-    test('parse catches Exception but propagates Error', () {
+    test('parse catches Exception and TypeError but propagates Error', () {
       expect(data.get<int>('price').parse((c) => c / 100).orNull, 19.99);
       expect(data.get<int>('missing').parse((c) => c / 100).orNull, isNull);
       expect(
@@ -430,9 +436,43 @@ void main() {
         isNull,
       );
       expect(
+        data.get<String>('str').parse<int>((s) => (s as dynamic) as int).orNull,
+        isNull,
+      );
+      expect(
         () =>
             data.get<String>('str').parse<int>((_) => throw StateError('bug')),
         throwsStateError,
+      );
+      expect(
+        () => data
+            .get<String>('str')
+            .parse<int>((_) => throw const FormatException('boom'))
+            .required,
+        throwsA(
+          isA<UrdumeException>().having(
+            (e) => e.message,
+            'message',
+            'could not be parsed into int, threw FormatException: boom',
+          ),
+        ),
+      );
+      Urdume.redactValues = true;
+      expect(
+        () => data
+            .get<String>('str')
+            .parse<int>((_) => throw const FormatException('boom'))
+            .required,
+        throwsA(
+          isA<UrdumeException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              startsWith('could not be parsed into int, threw '),
+              isNot(contains('boom')),
+            ),
+          ),
+        ),
       );
       expect(
         () => data.get<String>('str').parse<int>((_) => null).required,
@@ -446,7 +486,7 @@ void main() {
       );
     });
 
-    test('where catches Exception but propagates Error', () {
+    test('where catches Exception and TypeError but propagates Error', () {
       expect(data.get<int>('int').where((v) => v > 0).orNull, 42);
       expect(data.get<int>('int').where((v) => v > 100).or(-1), -1);
       expect(
@@ -457,8 +497,38 @@ void main() {
         isNull,
       );
       expect(
+        data.get<int>('int').where((v) => (v as dynamic) as bool).orNull,
+        isNull,
+      );
+      expect(
         () => data.get<int>('int').where((_) => throw StateError('bug')),
         throwsStateError,
+      );
+    });
+
+    test('where says the reason it was given', () {
+      expect(
+        () => data
+            .get<int>('int')
+            .where((v) => v > 100, reason: 'must be over 100')
+            .required,
+        throwsA(
+          isA<UrdumeException>().having(
+            (e) => e.message,
+            'message',
+            'failed validation: must be over 100',
+          ),
+        ),
+      );
+      expect(
+        () => data.get<int>('int').where((v) => v > 100).required,
+        throwsA(
+          isA<UrdumeException>().having(
+            (e) => e.message,
+            'message',
+            'failed validation',
+          ),
+        ),
       );
     });
 

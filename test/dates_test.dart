@@ -8,6 +8,30 @@ DateTime? date(Object? raw) => UrdumeValue<DateTime>(raw).orNull;
 
 String two(int n) => n.toString().padLeft(2, '0');
 
+/// Whether every field of the ISO 8601 [text] is in range, read with the
+/// pattern of [DateTime.parse]. Out of range, `DateTime.parse` rolls over.
+bool inRange(String text) {
+  final RegExpMatch? m = RegExp(
+    r'^([+-]?\d{4,6})-?(\d\d)-?(\d\d)'
+    r'(?:[ T](\d\d)(?::?(\d\d)(?::?(\d\d)(?:[.,](\d+))?)?)?'
+    r'( ?[zZ]| ?([-+])(\d\d)(?::?(\d\d))?)?)?$',
+  ).firstMatch(text);
+  if (m == null) return false;
+  int field(int group) => int.parse(m[group] ?? '0');
+  final int month = field(2);
+  final int day = field(3);
+  return month >= 1 &&
+      month <= 12 &&
+      day >= 1 &&
+      // The calendar repeats every 400 years.
+      DateTime.utc(2000 + field(1) % 400, month, day).day == day &&
+      field(4) <= 23 &&
+      field(5) <= 59 &&
+      field(6) <= 59 &&
+      field(10) <= 23 &&
+      field(11) <= 59;
+}
+
 /// The usual shapes of ISO 8601 and of HTTP dates are read without the
 /// regular expressions behind `DateTime.tryParse`. These tests pin the fast
 /// readers to the slow ones: same result for every string.
@@ -66,15 +90,49 @@ void main() {
       expect(day, DateTime(2026, 11, 27));
     });
 
-    test('fields out of range overflow like DateTime.parse', () {
+    test('a field out of range is invalid, never rolled over', () {
       for (final String text in <String>[
+        '2026-02-29',
         '2026-02-30',
+        '2026-04-31',
+        '1900-02-29',
         '2026-13-01',
-        '2026-00-00',
+        '2026-00-10',
+        '2026-01-00',
+        '2026-01-32',
+        '0000-00-00',
         '2026-11-27T24:00:00Z',
-        '2026-11-27T10:60:61Z',
+        '2026-11-27T10:60:00Z',
+        '2026-11-27T10:00:60Z',
+        '2026-11-27T10:00:00+24:00',
+        '2026-11-27T10:00:00-00:60',
         '2026-11-27T99:99:99.999999+99:99',
-        '2026-11-27T00:00:00-99:99',
+        '2026-13-45T25:61:61Z',
+        // Shapes read through DateTime.tryParse.
+        '20260231',
+        '12345678',
+        '2026-02-31T10:00',
+        '20261127T250000Z',
+        '2026-11-27T10:61',
+        '+002026-02-30T00:00:00Z',
+        '2026-11-27T10:00+2400',
+        '2026-11-27T10:00-0060',
+      ]) {
+        expect(date(text), isNull, reason: text);
+      }
+    });
+
+    test('the last day of each month and leap days are valid', () {
+      for (final String text in <String>[
+        '2024-02-29',
+        '2000-02-29',
+        '0000-02-29',
+        '1900-02-28',
+        '2026-04-30',
+        '2026-12-31T23:59:59+23:59',
+        '2026-01-31T00:00:00-23:59',
+        '20240229',
+        '2024-02-29T23:59',
       ]) {
         expect(date(text), DateTime.parse(text), reason: text);
       }
@@ -197,7 +255,9 @@ void main() {
         for (int hits = random.nextInt(4) - 1; hits > 0; hits--) {
           text = damage(text);
         }
-        final DateTime? expected = DateTime.tryParse(text.trim());
+        final DateTime? expected = inRange(text.trim())
+            ? DateTime.tryParse(text.trim())
+            : null;
         expected == null ? invalid++ : valid++;
         final DateTime? actual = date(text);
         expect(actual, expected, reason: '"$text"');
@@ -297,12 +357,14 @@ void main() {
   });
 
   group('num', () {
-    test('strings read like num.tryParse, with or without a point', () {
+    test('strings read like num.tryParse, decimal only', () {
       for (final String text in <String>[
         '4', '-4', '4.5', '-4.5', '.5', '5.', '4.5e3', '1e3', '0x1F', //
         '4.5.6', '.', 'four', '4,5', 'NaN', 'Infinity', '-Infinity', '1.0',
       ]) {
-        final num? parsed = num.tryParse(text);
+        // Decimal only: no hexadecimal.
+        final num? parsed =
+            int.tryParse(text, radix: 10) ?? double.tryParse(text);
         expect(
           UrdumeValue<num>(text).orNull,
           parsed != null && parsed.isFinite ? parsed : null,

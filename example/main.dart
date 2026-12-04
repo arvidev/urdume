@@ -1,12 +1,25 @@
 // Run with: dart run example/main.dart
 //
 // A tour of urdume, from the simplest reads to models, collections, errors,
-// privacy and failure monitoring. Every comment shows what the line prints.
+// privacy, failure monitoring and the context. Every comment shows what the
+// line prints.
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:urdume/urdume.dart';
 
 // ── Your types ──────────────────────────────────────────────────────────────
 
 enum Role { admin, member }
+
+enum Status {
+  active(1),
+  blocked(2);
+
+  const Status(this.code);
+
+  final int code;
+}
 
 enum Plan {
   free('P0'),
@@ -17,7 +30,7 @@ enum Plan {
   final String code;
 }
 
-/// A zero-cost wrapper: read it with `parse`, never `register` it.
+/// A wrapper type: read it with `parse`, never `register` it.
 extension type const UserId(int value) {}
 
 final class Money {
@@ -80,6 +93,8 @@ const String response = '''
   "createdAt": "2026-11-27T10:00:00Z", "updatedAt": 1795773600000, "site": " https://dart.dev ",
   "modifiedAt": "Fri, 27 Nov 2026 10:00:00 GMT", "weight": 2.5, "byId": {"7": "Ana", "9": "Bia", "x": "?"},
   "tags": ["dart", "json", 3], "ids": [1, "2", "x", 4], "matrix": [[1, 2], [3, "4"]],
+  "labels": ["new", "hot", "new"], "bigId": "12345678901234567890", "flag": "0", "nickname": null,
+  "status": 2, "statusText": "1", "teams": {"core": [{"name": "Ana"}], "docs": [{"name": "Bia", "age": 25}]},
   "owner": {"name": "Ana", "age": 30, "role": "ADMIN", "plan": "P1", "address": {"city": "Rio", "zip": "20000-000"}},
   "members": [{"name": "Bia", "role": "member"}, {"age": 3}, {"first_name": "Caio", "age": "41"}],
   "scores": {"ana": 10, "bia": "20", "caio": "n/a"},
@@ -87,17 +102,20 @@ const String response = '''
 }
 ''';
 
-void main() {
-  // Register your types once, at app start.
+Future<void> main() async {
+  // Register your types once, at app start. `name:` is the name messages
+  // use, also in release web builds, where class names are minified.
   Urdume.registerEnum(Role.values, caseSensitive: false); // "ADMIN" works
   Urdume.registerEnum(Plan.values, by: (plan) => plan.code); // "P1" -> pro
-  Urdume.registerModel(Address.fromJson);
-  Urdume.registerModel(User.fromJson);
+  Urdume.registerEnum(Status.values, by: (s) => s.code); // 2 or "2"
+  Urdume.registerModel(Address.fromJson, name: 'Address');
+  Urdume.registerModel(User.fromJson, name: 'User');
   Urdume.register<Money>((raw) => raw is int ? Money(raw) : null);
 
   // Decode once and keep the root. `.decode` never throws.
   final UrdumeValue<dynamic> root = response.decode;
 
+  decoding();
   basics(root);
   conversions(root);
   navigation(root);
@@ -107,178 +125,412 @@ void main() {
   errors(root);
   privacy(root);
   monitoring(root);
+  context();
+  await isolated();
+}
+
+/// 0. Decode from a String or straight from bytes. Invalid JSON never throws.
+void decoding() {
+  section('0. Decoding');
+  show(
+    "response.staticDecode().get<String>('title').orNull",
+    response.staticDecode().get<String>('title').orNull,
+  );
+  final Uint8List bytes = Uint8List.fromList(utf8.encode(response));
+  show(
+    "bytes.staticDecode().get<String>('title').orNull",
+    bytes.staticDecode().get<String>('title').orNull,
+    'decoded straight from UTF-8 bytes',
+  );
+  show(
+    """'{"a": '.staticDecode().get<int>('a').orNull""",
+    '{"a": '.staticDecode().get<int>('a').orNull,
+    'invalid JSON reads as empty',
+  );
 }
 
 /// 1. Pick a terminal for each field.
 void basics(UrdumeValue<dynamic> root) {
   section('1. Basics');
-  print(root.get<String>('title').orNull); // Urdume Team
-  print(root.get<String>('subtitle').orNull); // null
-  print(root.get<String>('subtitle').or('-')); // -
-  // 2026-01-01 00:00:00.000Z: the fallback only runs when needed
-  print(root.get<DateTime>('seenAt').orElse(() => DateTime.utc(2026)));
-  print(root.get<String>('title').required); // Urdume Team
-  print(root.get<int>('discount').optional); // -5
-  print(root.get<int>('missing').optional); // null
+  show("get<String>('title').orNull", root.get<String>('title').orNull);
+  show(
+    "get<String>('subtitle').orNull",
+    root.get<String>('subtitle').orNull,
+    'no such key',
+  );
+  show("get<String>('subtitle').or('-')", root.get<String>('subtitle').or('-'));
+  show(
+    "get<DateTime>('seenAt').orElse(...)",
+    root.get<DateTime>('seenAt').orElse(() => DateTime.utc(2026)),
+    'the fallback only runs when needed',
+  );
+  show("get<String>('title').required", root.get<String>('title').required);
+  show("get<int>('discount').optional", root.get<int>('discount').optional);
+  show(
+    "get<int>('missing').optional",
+    root.get<int>('missing').optional,
+    'absent is fine for optional',
+  );
+  show(
+    "get('nickname').isAbsent",
+    root.get('nickname').isAbsent,
+    'the key is there, as null',
+  );
+  show("get('missing').isAbsent", root.get('missing').isAbsent);
 }
 
 /// 2. Lenient conversions for sloppy APIs.
 void conversions(UrdumeValue<dynamic> root) {
   section('2. Conversions');
-  print(root.get<int>('id').required); // 42 (from "42")
-  print(root.get<bool>('active').required); // true (from "TRUE")
-  print(root.get<double>('rating').required); // 4.5 (from "4.5")
-  print(root.get<String>('price').required); // 1999 (from 1999)
-  print(root.get<DateTime>('createdAt').required); // 2026-11-27 10:00:00.000Z
-  print(root.get<DateTime>('updatedAt').required); // same, from epoch ms
-  print(root.get<DateTime>('modifiedAt').required); // same, from an HTTP date
-  print(root.get<Uri>('site').required.host); // dart.dev (trimmed)
-  print(root.get('settings').get<bool>('beta').required); // true (from 1)
-  print(root.get<int>('title').orNull); // null: "Urdume Team" is not an int
-  print(root.get<int>('weight').required); // 2 (2.5 truncated, like toInt)
-  print(
+  show("get<int>('id')", root.get<int>('id').required, 'from "42"');
+  show("get<bool>('active')", root.get<bool>('active').required, 'from "TRUE"');
+  show(
+    "get<double>('rating')",
+    root.get<double>('rating').required,
+    'from "4.5"',
+  );
+  show("get<String>('price')", root.get<String>('price').required, 'from 1999');
+  show(
+    "get<DateTime>('createdAt')",
+    root.get<DateTime>('createdAt').required,
+    'ISO 8601',
+  );
+  show(
+    "get<DateTime>('updatedAt')",
+    root.get<DateTime>('updatedAt').required,
+    'epoch milliseconds',
+  );
+  show(
+    "get<DateTime>('modifiedAt')",
+    root.get<DateTime>('modifiedAt').required,
+    'HTTP date',
+  );
+  show("get<Uri>('site').host", root.get<Uri>('site').required.host, 'trimmed');
+  show(
+    "get('settings').get<bool>('beta')",
+    root.get('settings').get<bool>('beta').required,
+    'from 1',
+  );
+  show("get<bool>('flag')", root.get<bool>('flag').required, 'from "0"');
+  show("get<BigInt>('bigId')", root.get<BigInt>('bigId').required);
+  show(
+    "get<int>('title').orNull",
+    root.get<int>('title').orNull,
+    '"Urdume Team" is not an int',
+  );
+  show(
+    "get<int>('weight')",
+    root.get<int>('weight').required,
+    '2.5 truncated, like toInt',
+  );
+  show(
+    "get<int>('weight').onlyInt.orNull",
     root.get<int>('weight').onlyInt.orNull,
-  ); // null: onlyInt keeps decimals out
+    'onlyInt keeps decimals out',
+  );
 }
 
 /// 3. Walk nested objects and lists.
 void navigation(UrdumeValue<dynamic> root) {
   section('3. Navigation');
-  print(root.get('owner').get<String>('name').required); // Ana
-  print(root.get('owner').get('address').get<String>('city').required); // Rio
-  print(root.get('members').at(2).get<int>('age').required); // 41
-  print(root.get('matrix').at(1).at<int>(1).required); // 4
-  print(root.get('members').at(9).get<String>('name').orNull); // null
-  final UrdumeValue<dynamic> caio = root.get('members').at(2);
-  print(caio.getAny<String>(['name', 'first_name']).required); // Caio
+  show(
+    "get('owner').get<String>('name')",
+    root.get('owner').get<String>('name').required,
+  );
+  show(
+    "get('owner').get('address').get<String>('city')",
+    root.get('owner').get('address').get<String>('city').required,
+  );
+  show(
+    "get('members').at(2).get<int>('age')",
+    root.get('members').at(2).get<int>('age').required,
+  );
+  show(
+    "get('matrix').at(1).at<int>(1)",
+    root.get('matrix').at(1).at<int>(1).required,
+  );
+  show(
+    "get('members').at(9).get<String>('name').orNull",
+    root.get('members').at(9).get<String>('name').orNull,
+    'no index 9',
+  );
+  show(
+    "get('members').at(2).getAny<String>(['name', 'first_name'])",
+    root.get('members').at(2).getAny<String>(['name', 'first_name']).required,
+  );
 
   // A whole path at once, in the format error messages use.
-  print(root.getPath<String>('owner.address.city').required); // Rio
-  print(root.getPath<int>('matrix[1][1]').required); // 4
-  print(root.get<String>('settings.theme').orNull); // null: get takes one key
+  show(
+    "getPath<String>('owner.address.city')",
+    root.getPath<String>('owner.address.city').required,
+  );
+  show(
+    "getPath<int>('matrix[1][1]')",
+    root.getPath<int>('matrix[1][1]').required,
+  );
+  show(
+    "get<String>('settings.theme').orNull",
+    root.get<String>('settings.theme').orNull,
+    'get takes one key, not a path',
+  );
 
   final UrdumeValue<int> daily = root.getPath<int>('settings.limits.daily');
-  print(daily.path); // settings.limits.daily
-  print(daily.key); // daily
-  print(daily.raw); // 100 (the raw String "100")
-  print(daily.required); // 100 (the int)
-  print(daily.to<String>().required.length); // 3
+  show('daily.path', daily.path);
+  show('daily.key', daily.key);
+  show('daily.raw', daily.raw, 'the raw String "100"');
+  show('daily.required', daily.required, 'the int');
+  show(
+    'daily.to<String>().required.length',
+    daily.to<String>().required.length,
+  );
 }
 
 /// 4. Parse into your own values and validate.
 void transforms(UrdumeValue<dynamic> root) {
   section('4. Transforms');
-  print(root.get<int>('price').parse((cents) => cents / 100).required); // 19.99
-  print(root.get<int>('id').parse(UserId.new).required.value); // 42
-  print(root.get<int>('discount').where((d) => d >= 0).or(0)); // 0: rejected
-  print(
+  show(
+    "get<int>('price').parse((cents) => cents / 100)",
+    root.get<int>('price').parse((cents) => cents / 100).required,
+  );
+  show(
+    "get<int>('id').parse(UserId.new).value",
+    root.get<int>('id').parse(UserId.new).required.value,
+  );
+  show(
+    "get<int>('discount').where((d) => d >= 0).or(0)",
+    root.get<int>('discount').where((d) => d >= 0).or(0),
+    '-5 is rejected',
+  );
+  show(
+    "get('settings').get<String>('theme').where(...).parse(...)",
     root
         .get('settings')
         .get<String>('theme')
         .where((t) => const ['light', 'dark'].contains(t))
         .parse((t) => t.toUpperCase())
         .required,
-  ); // DARK
+  );
 }
 
-/// 5. Lists and maps: strict or forgiving.
+/// 5. Lists, sets and maps: strict or forgiving.
 void collections(UrdumeValue<dynamic> root) {
   section('5. Collections');
-  print(root.get<List<int>>('ids').orNull); // null: "x" breaks the whole list
-  print(root.get('ids').items<int>().required); // [1, 2, 4]
-  print(root.get<List<String>>('tags').required); // [dart, json, 3]
-  print(root.get('scores').entries<int>().required); // {ana: 10, bia: 20}
-  print(root.get('byId').mapOf<int, String>().required); // {7: Ana, 9: Bia}
-  print(
+  show(
+    "get<List<int>>('ids').orNull",
+    root.get<List<int>>('ids').orNull,
+    '"x" breaks the whole list',
+  );
+  show(
+    "get('ids').items<int>()",
+    root.get('ids').items<int>().required,
+    'skips "x"',
+  );
+  show("get<List<String>>('tags')", root.get<List<String>>('tags').required);
+  show(
+    "get('scores').entries<int>()",
+    root.get('scores').entries<int>().required,
+    'skips "n/a"',
+  );
+  show(
+    "get('byId').mapOf<int, String>()",
+    root.get('byId').mapOf<int, String>().required,
+    'keys converted, "x" skipped',
+  );
+  show(
+    "get('matrix').items((row) => row.items<int>().orNull)",
     root.get('matrix').items((row) => row.items<int>().orNull).required,
-  ); // [[1, 2], [3, 4]]
-  print(
+  );
+  show(
+    "get('members').items((m) => m.get<String>('name').orNull)",
     root.get('members').items((m) => m.get<String>('name').orNull).required,
-  ); // [Bia]
+  );
+  show(
+    "get<Set<String>>('labels')",
+    root.get<Set<String>>('labels').required,
+    'repeated items kept once',
+  );
+  show(
+    "get<List<List<int>>>('matrix')",
+    root.get<List<List<int>>>('matrix').required,
+  );
 }
 
 /// 6. Models, enums and custom types, like built-ins.
 void models(UrdumeValue<dynamic> root) {
   section('6. Models');
   final User owner = root.get<User>('owner').required;
-  print(owner); // User(Ana, 30, admin, pro)
-  print(owner.address); // Address(Rio, 20000-000)
-  print(root.get('owner').get<Role>('role').required); // Role.admin
-  print(root.get<Money>('price').required); // $19.99
-  print(root.get<List<User>>('members').orNull); // null: members[1] has no name
-  // [User(Bia, 0, member, null), User(Caio, 41, member, null)]
-  print(root.get('members').items<User>().required);
+  show("get<User>('owner')", owner);
+  show('owner.address', owner.address);
+  show(
+    "get('owner').get<Role>('role')",
+    root.get('owner').get<Role>('role').required,
+    'from "ADMIN"',
+  );
+  show("get<Money>('price')", root.get<Money>('price').required);
+  show("get<Status>('status')", root.get<Status>('status').required, 'from 2');
+  show(
+    "get<Status>('statusText')",
+    root.get<Status>('statusText').required,
+    'from "1"',
+  );
+  show(
+    "get<Map<String, List<User>>>('teams')",
+    root.get<Map<String, List<User>>>('teams').required,
+  );
+  show(
+    "get<List<User>>('members').orNull",
+    root.get<List<User>>('members').orNull,
+    'members[1] has no name',
+  );
+  show(
+    "get('members').items<User>()",
+    root.get('members').items<User>().required,
+  );
 }
 
 /// 7. Errors say where, why and what to do.
 void errors(UrdumeValue<dynamic> root) {
   section('7. Errors');
-  attempt(() => root.getPath<String>('owner.phone.number').required);
-  // UrdumeException at owner.phone.number: is missing, expected String (no key "phone" in owner, which has "name", "age", "role", "plan", "address")
-  // Hint: use optional, orNull or or(...) if the value can be absent.
-
-  attempt(() => root.getPath<String>('members[5].name').optional);
-  // nothing: optional accepts a missing value
-
-  attempt(() => root.getPath<int>('members[5].age').required);
-  // UrdumeException at members[5].age: is missing, expected int (no index 5 in members, which has 3 items)
-  // Hint: use optional, orNull or or(...) if the value can be absent.
-
-  attempt(() => root.get<int>('title').required);
-  // UrdumeException at title: expected int, got String `Urdume Team`
-
-  attempt(() => root.get('scores').get<int>('caio').optional);
-  // UrdumeException at scores.caio: expected int, got String `n/a`
-
-  attempt(() => root.get<List<User>>('members').required);
-  // UrdumeException at members[1].name: is missing, expected String (no key "name" in the object, which has "age")
-  // Hint: use optional, orNull or or(...) if the value can be absent.
-
-  attempt(() => root.get<int>('discount').where((d) => d >= 0).required);
-  // UrdumeException at discount: failed validation
-
-  attempt(() => '{"name": '.decode.get<String>('name').required);
-  // UrdumeException at <root>: invalid JSON: Unexpected end of input (offset 9)
+  attempt(
+    "getPath<String>('owner.phone.number').required",
+    () => root.getPath<String>('owner.phone.number').required,
+  );
+  attempt(
+    "getPath<String>('members[5].name').optional",
+    () => root.getPath<String>('members[5].name').optional,
+  );
+  attempt(
+    "getPath<int>('members[5].age').required",
+    () => root.getPath<int>('members[5].age').required,
+  );
+  attempt("get<int>('title').required", () => root.get<int>('title').required);
+  attempt(
+    "get('scores').get<int>('caio').optional",
+    () => root.get('scores').get<int>('caio').optional,
+  );
+  attempt(
+    "get<List<User>>('members').required",
+    () => root.get<List<User>>('members').required,
+  );
+  attempt(
+    "get<int>('discount').where((d) => d >= 0).required",
+    () => root.get<int>('discount').where((d) => d >= 0).required,
+  );
+  attempt(
+    "get<int>('discount').where(..., reason: 'must not be negative').required",
+    () => root
+        .get<int>('discount')
+        .where((d) => d >= 0, reason: 'must not be negative')
+        .required,
+  );
+  attempt(
+    """'{"name": '.decode.get<String>('name').required""",
+    () => '{"name": '.decode.get<String>('name').required,
+  );
 }
 
 /// 8. Keep personal data out of messages that reach logs.
 void privacy(UrdumeValue<dynamic> root) {
   section('8. Privacy');
-  Urdume.redactValues = true; // e.g. kReleaseMode in a Flutter app
-
-  attempt(() => root.get<int>('title').required);
-  // UrdumeException at title: expected int, got String (value hidden)
-
-  attempt(() => root.getPath<int>('owner.phone').required);
-  // UrdumeException at owner.phone: is missing, expected int (no key "phone" in owner, which has 5 keys)
-  // Hint: use optional, orNull or or(...) if the value can be absent.
-
+  note('Urdume.redactValues = true: every value is hidden');
+  Urdume.redactValues = true;
+  attempt("get<int>('title').required", () => root.get<int>('title').required);
+  attempt(
+    "getPath<int>('owner.phone').required",
+    () => root.getPath<int>('owner.phone').required,
+  );
   Urdume.redactValues = false;
+
+  note("Urdume.redactKeys = [RedactKey('name'), RedactKey.contains('addr')]");
+  Urdume.redactKeys = [RedactKey('name'), RedactKey.contains('addr')];
+  attempt(
+    "getPath<int>('owner.name').required",
+    () => root.getPath<int>('owner.name').required,
+  );
+  attempt(
+    "getPath<int>('owner.address.zip').required",
+    () => root.getPath<int>('owner.address.zip').required,
+  );
+  attempt("get<int>('title').required", () => root.get<int>('title').required);
+  Urdume.redactKeys = [];
 }
 
 /// 9. See the failures that fallbacks would hide.
 void monitoring(UrdumeValue<dynamic> root) {
   section('9. Monitoring');
-  Urdume.onFailure = (failure) => print('[log] $failure');
+  Urdume.onFailure = (failure) => result('logged $failure');
 
+  note("get<int>('title').or(0)");
   root.get<int>('title').or(0);
-  // [log] UrdumeFailure(or) at title: expected int, got String `Urdume Team`
 
+  note("get('ids').items<int>()");
   root.get('ids').items<int>();
-  // [log] UrdumeFailure(items) at ids[2]: expected int, got String `x`
 
-  root.get<String>('subtitle').orNull; // missing is expected: nothing logged
+  note("get<String>('subtitle').orNull");
+  root.get<String>('subtitle').orNull;
+  result('nothing logged  (missing is expected)');
 
   Urdume.onFailure = null;
 }
 
-/// Prints the exception thrown by [read].
-void attempt(void Function() read) {
+/// 10. Keep a JSON at hand and read it from anywhere, by name.
+void context() {
+  section('10. Context');
+  note("response.decodeInContext('order')");
+  response.decodeInContext('order');
+  show(
+    "Urdume.readContext<String>('order.title')",
+    Urdume.readContext<String>('order.title').required,
+  );
+  show(
+    "Urdume.readContext<int>('order.members[2].age')",
+    Urdume.readContext<int>('order.members[2].age').required,
+  );
+  attempt(
+    "Urdume.readContext<String>('cart.id').required",
+    () => Urdume.readContext<String>('cart.id').required,
+  );
+
+  // Removed on its own once this code yields, or now:
+  note("Urdume.removeContext('order')");
+  Urdume.removeContext('order');
+  show(
+    "Urdume.readContext<String>('order.title').orNull",
+    Urdume.readContext<String>('order.title').orNull,
+  );
+}
+
+/// 11. Decode a large body without blocking the current isolate.
+Future<void> isolated() async {
+  section('11. Decoding in another isolate');
+  final UrdumeValue<dynamic> root = await response.decodeIsolated();
+  show(
+    "(await response.decodeIsolated()).get('owner').get<String>('name')",
+    root.get('owner').get<String>('name').required,
+  );
+}
+
+/// Prints [code], then [value] and why it is that, when [why] is given.
+void show(String code, Object? value, [String? why]) {
+  note(code);
+  result('$value${why == null ? '' : '  ($why)'}');
+}
+
+/// Prints [code], then what [read] throws, or that it returned.
+void attempt(String code, Object? Function() read) {
+  note(code);
   try {
-    read();
+    result('${read()}  (no error)');
   } on UrdumeException catch (e) {
-    print(e);
+    result('throws $e');
   }
 }
 
-void section(String title) => print('\n$title');
+/// Prints a command that has no result to show.
+void note(String code) => print('  command: $code');
+
+/// Prints the result of the last command; other lines line up under it.
+void result(String text) =>
+    print('  result: ${text.replaceAll('\n', '\n          ')}');
+
+void section(String title) => print('\n── $title ──');

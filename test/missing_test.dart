@@ -234,7 +234,7 @@ void main() {
           () => UrdumeValue<dynamic>(Duration.zero).at<int>(0).required,
         ),
         'is missing, expected int '
-        '(the root is a Duration, not a JSON array)',
+        '(the root is a ${Duration.zero.runtimeType}, not a JSON array)',
       );
     });
 

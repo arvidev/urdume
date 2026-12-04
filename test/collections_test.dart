@@ -76,6 +76,14 @@ void main() {
       );
     });
 
+    test('a reader throwing a TypeError skips the item', () {
+      expect(data.get('ids').items<int>((i) => i.raw as int).required, [1]);
+      expect(
+        data.get('scores').mapOf<String, int>((v) => v.raw as int).required,
+        {'ana': 10},
+      );
+    });
+
     test('a reader throwing an Error propagates', () {
       expect(
         () => data.get('ids').items<int>((_) => throw StateError('bug')),
