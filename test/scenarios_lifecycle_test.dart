@@ -67,8 +67,8 @@ Uint8List bytes(String text) => Uint8List.fromList(utf8.encode(text));
 final Map<String, Future<UrdumeValue<dynamic>> Function(String)> decoders =
     <String, Future<UrdumeValue<dynamic>> Function(String)>{
       'decode': (s) async => s.decode,
-      'staticDecode': (s) async => s.staticDecode(),
-      'bytes': (s) async => bytes(s).staticDecode(),
+      'decodeJson': (s) async => s.decodeJson(),
+      'bytes': (s) async => bytes(s).decodeJson(),
       'decodeIsolated': (s) => s.decodeIsolated(),
       'decodeInContext': (s) async => s.decodeInContext('k'),
     };
@@ -102,9 +102,8 @@ void main() {
         Urdume.autoDisposeContext = false;
         for (final MapEntry<String, Object?> root in roots.entries) {
           Urdume.clearContext();
-          final UrdumeValue<dynamic> value = await (d.value as dynamic)(
-            root.key,
-          );
+          final UrdumeValue<dynamic> value =
+              await (d.value as dynamic)(root.key) as UrdumeValue<dynamic>;
           expect(value.raw, root.value, reason: root.key);
           expect(value.path, '', reason: root.key);
           expect(value.optional, root.value, reason: root.key);
@@ -154,20 +153,20 @@ void main() {
 
     test('same tree from String and UTF-8 bytes', () {
       for (final String text in texts) {
-        expect(bytes(text).staticDecode().raw, text.decode.raw, reason: text);
-        expect(text.staticDecode().raw, text.decode.raw, reason: text);
+        expect(bytes(text).decodeJson().raw, text.decode.raw, reason: text);
+        expect(text.decodeJson().raw, text.decode.raw, reason: text);
       }
     });
 
     test('multi-byte characters survive', () {
       const String text = '{"s": "áé ñ 漢字 🌳 \u{1F600}"}';
       expect(
-        bytes(text).staticDecode().get<String>('s').required,
+        bytes(text).decodeJson().get<String>('s').required,
         'áé ñ 漢字 🌳 \u{1F600}',
       );
       final List<int> encoded = utf8.encode(text);
       expect(
-        Uint8List.fromList(encoded).staticDecode().get<String>('s').required,
+        Uint8List.fromList(encoded).decodeJson().get<String>('s').required,
         text.decode.get<String>('s').required,
       );
     });
@@ -175,7 +174,7 @@ void main() {
     test('a sublist view of bytes decodes only its part', () {
       final Uint8List all = bytes('xx{"a": 1}yy');
       final Uint8List view = Uint8List.sublistView(all, 2, 10);
-      expect(view.staticDecode().get<int>('a').required, 1);
+      expect(view.decodeJson().get<int>('a').required, 1);
     });
 
     test('a UTF-8 BOM', () {
@@ -185,7 +184,7 @@ void main() {
         0xBF,
         ...utf8.encode('{"a": 1}'),
       ]);
-      final UrdumeValue<dynamic> root = withBom.staticDecode();
+      final UrdumeValue<dynamic> root = withBom.decodeJson();
       // The platform decides whether a BOM is skipped or invalid.
       if (root.get<int>('a').orNull == 1) {
         expect(root.raw, <String, Object?>{'a': 1});
@@ -211,7 +210,7 @@ void main() {
     });
 
     test('empty bytes are invalid JSON', () {
-      final UrdumeValue<dynamic> root = Uint8List(0).staticDecode();
+      final UrdumeValue<dynamic> root = Uint8List(0).decodeJson();
       expect(root.orNull, isNull);
       expect(root.or(3), 3);
       expect(errorOf(() => root.required), matches(RegExp(r'^: invalid JSON')));
@@ -226,7 +225,7 @@ void main() {
         Uint8List.fromList(<int>[0x22, 0xF0, 0x9F, 0x22]),
       ];
       for (final Uint8List source in broken) {
-        final UrdumeValue<dynamic> root = source.staticDecode();
+        final UrdumeValue<dynamic> root = source.decodeJson();
         expect(root.isAbsent, isFalse, reason: '$source');
         expect(
           exceptionOf(() => root.required).message,
@@ -239,10 +238,7 @@ void main() {
     test('a truncated multi-byte character is invalid', () {
       final Uint8List all = bytes('"🌳"');
       final Uint8List cut = Uint8List.sublistView(all, 0, all.length - 2);
-      expect(
-        () => cut.staticDecode().required,
-        throwsA(isA<UrdumeException>()),
-      );
+      expect(() => cut.decodeJson().required, throwsA(isA<UrdumeException>()));
     });
   });
 
@@ -281,7 +277,8 @@ void main() {
         Urdume.autoDisposeContext = false;
         for (final String text in broken) {
           Urdume.clearContext();
-          final UrdumeValue<dynamic> root = await (d.value as dynamic)(text);
+          final UrdumeValue<dynamic> root =
+              await (d.value as dynamic)(text) as UrdumeValue<dynamic>;
           final String reason = '${d.key} `$text`';
           expect(root.orNull, isNull, reason: reason);
           expect(root.or('fb'), 'fb', reason: reason);
@@ -324,7 +321,7 @@ void main() {
             reason: reason,
           );
           expect(
-            exceptionOf(() => root.get<int>('a').onlyInt.required).message,
+            exceptionOf(() => root.get<int>('a').required).message,
             matches(invalidJsonText),
             reason: reason,
           );
@@ -348,9 +345,9 @@ void main() {
 
     test('the failed root keeps the source as raw', () {
       expect('{oops'.decode.raw, '{oops');
-      expect('{oops'.staticDecode().raw, '{oops');
+      expect('{oops'.decodeJson().raw, '{oops');
       final Uint8List source = bytes('{oops');
-      expect(source.staticDecode().raw, same(source));
+      expect(source.decodeJson().raw, same(source));
     });
 
     test('the error path is empty and the same message each time', () {
@@ -385,7 +382,7 @@ void main() {
     test('trailing garbage after a valid value fails the whole decode', () {
       expect('{"a": 1} garbage'.decode.get<int>('a').orNull, isNull);
       expect(
-        bytes('{"a": 1} garbage').staticDecode().get<int>('a').orNull,
+        bytes('{"a": 1} garbage').decodeJson().get<int>('a').orNull,
         isNull,
       );
       expect('{"a": 1}  \n'.decode.get<int>('a').orNull, 1);
@@ -423,8 +420,8 @@ void main() {
       for (final String text in secrets) {
         final List<UrdumeValue<dynamic>> roots = <UrdumeValue<dynamic>>[
           text.decode,
-          text.staticDecode(),
-          bytes(text).staticDecode(),
+          text.decodeJson(),
+          bytes(text).decodeJson(),
           await text.decodeIsolated(),
         ];
         for (final UrdumeValue<dynamic> root in roots) {

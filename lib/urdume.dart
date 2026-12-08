@@ -8,7 +8,7 @@
 /// final root = response.body.decode;           // never throws
 ///
 /// root.get<String>('name').orNull;             // String?
-/// root.get<int>('age').or(0);                  // int, "42" works too
+/// root.get<int>('age').or(0);                  // int, "42" works too, 4.9 doesn't
 /// root.get<DateTime>('at').orElse(DateTime.now);
 /// root.get<int>('age').required;               // int, or UrdumeException
 /// root.get<int>('age').optional;               // null if missing, throws if invalid
@@ -18,7 +18,7 @@
 /// root.get('users').at(0).get<int>('id').orNull;
 /// root.get('ids').items<int>().or(const []);   // skips invalid items
 /// root.get('byId').mapOf<int, User>().or({});  // keys converted too
-/// root.get<int>('qty').onlyInt.required;       // 4.9 throws instead of 4
+/// root.get<double>('qty').truncated.or(0);     // 4.9 gives 4
 /// ```
 ///
 /// Teach it your own types once, at app start, with [Urdume.registerModel],
@@ -30,13 +30,15 @@
 ///   `or`, `orElse`, `required`, `optional`), navigation (`get`, `getAny`,
 ///   `getPath`, `at`, and calling it with a key or path) and transforms (`to`, `parse`, `where`, `items`,
 ///   `entries`, `mapOf`).
-/// * [UrdumeOnlyInt]: `onlyInt`, which rejects decimals instead of
-///   truncating them.
+/// * [UrdumeNum], [UrdumeDateTime] and [UrdumeString]: `truncated` and
+///   `rounded` for numbers, `fromSeconds` for epoch seconds, `blankAsNull`
+///   for blank strings.
 /// * [UrdumeGet]: `get`, `getAny`, `getPath`, `call` and `storeInContext`
 ///   on any `Map`.
-/// * [UrdumeDecode]: `.decode`, `staticDecode`, `decodeIsolated` and
+/// * [UrdumeDecode]: `.decode`, `decodeJson`, `decodeIsolated` and
 ///   `decodeInContext` on a JSON `String`.
-/// * [UrdumeDecodeBytes]: `staticDecode` on UTF-8 JSON bytes (`Uint8List`).
+/// * [UrdumeDecodeBytes]: `.decode`, `decodeJson` and `decodeIsolated` on
+///   UTF-8 JSON bytes (`Uint8List`).
 /// * [UrdumeException]: thrown by `required` and `optional`, with the path,
 ///   the reason (where a missing path stopped) and a hint.
 /// * [Urdume]: the registry of converters, [Urdume.onFailure] to observe
@@ -51,4 +53,13 @@ export 'src/redact_key.dart';
 export 'src/urdume.dart' show Urdume;
 export 'src/urdume_exception.dart';
 export 'src/urdume_failure.dart';
-export 'src/urdume_value.dart';
+export 'src/urdume_value.dart'
+    show
+        UrdumeDateTime,
+        UrdumeDecode,
+        UrdumeDecodeBytes,
+        UrdumeGet,
+        UrdumeNum,
+        UrdumeOnlyInt,
+        UrdumeString,
+        UrdumeValue;

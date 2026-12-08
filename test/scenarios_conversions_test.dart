@@ -150,11 +150,6 @@ void main() {
         (7, 7),
         (-7, -7),
         (0, 0),
-        (3.7, 3),
-        (-3.7, -3),
-        (0.9, 0),
-        (-0.9, 0),
-        (2.0, 2),
         ('12', 12),
         ('-12', -12),
         ('+12', 12),
@@ -172,6 +167,10 @@ void main() {
         ('0000000000000000012', 12),
       ],
       bad: <Object?>[
+        3.7,
+        -3.7,
+        0.9,
+        -0.9,
         '3.5',
         '1.0',
         '1e3',
@@ -224,8 +223,8 @@ void main() {
       expect(read<int>('123456789012345678901234567890'), isNull);
       expect(read<int>('-123456789012345678901234567890'), isNull);
       expect(read<int>('9007199254740993'), int.parse('9007199254740993'));
-      expect(read<int>(9223372036854774784.0), 9223372036854774784);
-      expect(read<int>(-9223372036854775808.0), min);
+      expect(read<int>(9223372036854774784.0), isNull);
+      expect(read<int>(-9223372036854775808.0), isNull);
       expect(read<int>(9223372036854775808.0), isNull);
       expect(read<int>(-9223372036854777856.0), isNull);
       expect(read<int>(1e19), isNull);
@@ -593,7 +592,6 @@ void main() {
           '1700000000000',
           '0',
           true,
-          1.5,
           <dynamic>[],
           <String, dynamic>{},
         ],
@@ -839,7 +837,7 @@ void main() {
             DateTime.fromMillisecondsSinceEpoch(-8640000000000000, isUtc: true),
           ),
         ],
-        bad: <Object?>[8640000000000001, -8640000000000001, 1.5, -0.5],
+        bad: <Object?>[8640000000000001, -8640000000000001, 8.7e15],
       );
 
       test('is read as UTC', () {
@@ -847,12 +845,17 @@ void main() {
         expect(read<DateTime>(1700000000000)!.isUtc, isTrue);
       });
 
-      test('a whole double is an epoch only on the web', () {
-        if (isWeb) {
-          expect(read<DateTime>(1000.0), DateTime.utc(1970, 1, 1, 0, 0, 1));
-        } else {
-          expect(read<DateTime>(1000.0), isNull);
-        }
+      test('a double is an epoch on every platform, to the microsecond', () {
+        expect(read<DateTime>(1000.0), DateTime.utc(1970, 1, 1, 0, 0, 1));
+        expect(
+          read<DateTime>(1.5),
+          DateTime.fromMicrosecondsSinceEpoch(1500, isUtc: true),
+        );
+        expect(
+          read<DateTime>(-0.5),
+          DateTime.fromMicrosecondsSinceEpoch(-500, isUtc: true),
+        );
+        expect(read<DateTime>(1.5)!.isUtc, isTrue);
       });
 
       test('a numeric string is not an epoch', () {
@@ -1328,14 +1331,14 @@ void main() {
     });
 
     test('from a list, repeated items kept once in first-seen order', () {
-      final Set<int> ids = read<Set<int>>(<dynamic>[3, '3', 3.0, 1, 2, 1])!;
+      final Set<int> ids = read<Set<int>>(<dynamic>[3, '3', ' 3', 1, 2, 1])!;
       expect(ids, <int>{3, 1, 2});
       expect(ids.toList(), <int>[3, 1, 2]);
       expect(ids, isA<Set<int>>());
     });
 
     test('the elements are converted before they are compared', () {
-      expect(read<Set<int>>(<dynamic>['1', 1, ' 1 ', 1.0]), <int>{1});
+      expect(read<Set<int>>(<dynamic>['1', 1, ' 1 ', '01']), <int>{1});
       expect(read<Set<String>>(<dynamic>['a', 'a', 'b', 'a']), <String>{
         'a',
         'b',
@@ -1521,103 +1524,84 @@ void main() {
     });
   });
 
-  group('onlyInt', () {
-    int? only(Object? raw) => UrdumeValue<int>(raw).onlyInt.orNull;
+  group('whole numbers', () {
+    int? asInt(Object? raw) => UrdumeValue<int>(raw).orNull;
 
     final List<Row> ok = <Row>[
       (4, 4),
       (-4, -4),
       (0, 0),
-      (4.0, 4),
-      (-4.0, -4),
-      (0.0, 0),
-      (-0.0, 0),
       ('4', 4),
       (' 4 ', 4),
       ('+4', 4),
       ('-4', -4),
       ('007', 7),
-      (1e15, 1000000000000000),
     ];
     for (final (Object? raw, Object? want) in ok) {
-      test('keeps ${show(raw)}', () {
-        expect(only(raw), want);
-        expect(UrdumeValue<int>(raw).onlyInt.required, want);
+      test('int keeps ${show(raw)}', () {
+        expect(asInt(raw), want);
+        expect(UrdumeValue<int>(raw).required, want);
+      });
+    }
+
+    for (final double raw in <double>[4.0, -4.0, 0.0, 1e15]) {
+      test('int reads the whole double $raw only on the web', () {
+        expect(asInt(raw), isWeb ? raw.toInt() : isNull);
       });
     }
 
     for (final double raw in <double>[4.9, -4.9, 0.5, -0.5, 4.1, 1.0000001]) {
-      test('rejects $raw but get<int> truncates it', () {
-        expect(only(raw), isNull);
-        expect(UrdumeValue<int>(raw).onlyInt.or(-1), -1);
-        expect(UrdumeValue<int>(raw).orNull, raw.truncate());
+      test('int rejects $raw; truncated and rounded convert it', () {
+        expect(asInt(raw), isNull);
+        expect(UrdumeValue<double>(raw).truncated.required, raw.truncate());
+        expect(UrdumeValue<double>(raw).rounded.required, raw.round());
       });
     }
 
-    test('the message of a fractional number', () {
+    test('the message of a decimal read as int', () {
       expect(
-        errorOf(
-          () => <String, dynamic>{'q': 4.9}.get<int>('q').onlyInt.required,
-        ),
-        'q: expected int, got double `4.9` (has a fractional part)',
-      );
-      expect(
-        errorOf(
-          () => <String, dynamic>{'q': -0.5}.get<int>('q').onlyInt.required,
-        ),
-        'q: expected int, got double `-0.5` (has a fractional part)',
+        errorOf(() => <String, dynamic>{'q': 4.9}.get<int>('q').required),
+        'q: expected int, got double `4.9` (use truncated or rounded)',
       );
     });
 
-    test('everything that is not a number is left to int', () {
-      for (final Object? raw in <Object?>[
-        'x',
-        '4.5',
-        '4.0',
-        '',
-        true,
-        <dynamic>[4],
-        double.nan,
-      ]) {
-        expect(only(raw), isNull, reason: show(raw));
+    test('the hint is left out when truncated and rounded cannot help', () {
+      // On the web 1e300 is a whole number, an int.
+      if (isWeb) return;
+      expect(
+        errorOf(() => <String, dynamic>{'q': 1e300}.get<int>('q').required),
+        'q: expected int, got double `1e+300`',
+      );
+    });
+
+    test('a decimal string is not an int', () {
+      for (final Object? raw in <Object?>['4.5', '4.0', '', 'x', true]) {
+        expect(asInt(raw), isNull, reason: show(raw));
       }
       expect(messageOf<int>('4.5'), 'expected int, got String `4.5`');
     });
 
-    test('missing and null stay missing and null', () {
-      expect(<String, dynamic>{}.get<int>('q').onlyInt.optional, isNull);
-      expect(<String, dynamic>{'q': null}.get<int>('q').onlyInt.orNull, isNull);
-      expect(<String, dynamic>{}.get<int>('q').onlyInt.or(9), 9);
+    test('truncated beyond 64 bits is invalid on every platform', () {
+      expect(UrdumeValue<double>(1e19).truncated.orNull, isNull);
+      expect(
+        UrdumeValue<double>(9223372036854775808.0).truncated.orNull,
+        isNull,
+      );
+      expect(
+        UrdumeValue<double>(-9223372036854775808.0).truncated.orNull,
+        int.parse('-9223372036854775808'),
+      );
     });
 
-    test('a double beyond 64 bits is left to int, on the VM', () {
-      if (isWeb) return;
-      expect(only(1e19), isNull);
-      expect(only(1e300), isNull);
-      expect(only(9223372036854775808.0), isNull);
-      expect(only(-9223372036854775808.0), int.parse('-9223372036854775808'));
-    });
-
-    test('the fallback is reported once, as `or`', () {
+    test('a rejected decimal is reported once, as `or`', () {
       final List<UrdumeFailure> failures = <UrdumeFailure>[];
       Urdume.onFailure = failures.add;
-      expect(<String, dynamic>{'q': 4.9}.get<int>('q').onlyInt.or(0), 0);
+      expect(<String, dynamic>{'q': 4.9}.get<int>('q').or(0), 0);
       expect(failures, hasLength(1));
       expect(failures.single.operation, UrdumeOperation.or);
       expect(failures.single.path, 'q');
       expect(failures.single.raw, 4.9);
       expect(failures.single.fallback, 0);
-      expect(
-        failures.single.error.message,
-        'expected int, got double `4.9` (has a fractional part)',
-      );
-    });
-
-    test('a whole value reports nothing', () {
-      final List<UrdumeFailure> failures = <UrdumeFailure>[];
-      Urdume.onFailure = failures.add;
-      expect(<String, dynamic>{'q': 4.0}.get<int>('q').onlyInt.or(0), 4);
-      expect(failures, isEmpty);
     });
   });
 }

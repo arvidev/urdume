@@ -37,6 +37,11 @@ jobs:
       - if: matrix.sdk == 'stable'
         run: dart format --output=none --set-exit-if-changed .
       - run: dart analyze --fatal-infos
+      - name: Analyze benchmark
+        working-directory: benchmark
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
       - run: dart test
       # The same tests compiled to JavaScript: the package also runs on the web.
       - run: dart test -p node
@@ -46,5 +51,7 @@ jobs:
       # And compiled to WebAssembly.
       - run: dart test -p node -c dart2wasm
       - run: dart run example/main.dart
+      - if: matrix.sdk == 'stable'
+        run: dart doc --validate-links
       - if: matrix.sdk == 'stable'
         run: dart pub publish --dry-run

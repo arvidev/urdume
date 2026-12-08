@@ -151,6 +151,53 @@ void main() {
     expect(none.isAbsent, isTrue);
     expect(() => none.required, throwsA(isA<UrdumeException>()));
   });
+
+  group('with no keys', () {
+    final Map<String, dynamic> data = {
+      'user': {'name': 'Ana'},
+    };
+
+    UrdumeException failure(Object? Function() read) {
+      try {
+        read();
+      } on UrdumeException catch (e) {
+        return e;
+      }
+      fail('expected an UrdumeException');
+    }
+
+    test('is absent, also with a nullable type', () {
+      final UrdumeValue<int> none = data.getAny<int>(const []);
+      expect(none.isAbsent, isTrue);
+      expect(none.path, '');
+      expect(none.key, isNull);
+      expect(none.orNull, isNull);
+      expect(none.optional, isNull);
+      expect(
+        failure(() => none.required).message,
+        'is missing, expected int (no keys given)',
+      );
+      expect(
+        failure(() => data.getAny<int?>(const []).required).message,
+        'is missing, expected int? (no keys given)',
+      );
+    });
+
+    test('on a value, keeps its path and does not blame it', () {
+      final UrdumeValue<int> none = data.get('user').getAny<int>(const []);
+      expect(none.isAbsent, isTrue);
+      expect(none.path, 'user');
+      expect(
+        failure(() => data.get('user').getAny<int?>(const []).required).message,
+        'is missing, expected int? (no keys given)',
+      );
+      final UrdumeException below = failure(
+        () => data.get('user').getAny(const []).get<String>('name').required,
+      );
+      expect(below.path, 'user.name');
+      expect(below.message, 'is missing, expected String (no keys given)');
+    });
+  });
 }
 
 /// A map whose lookups fail, like a lazy or remote-backed map might.

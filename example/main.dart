@@ -91,7 +91,7 @@ const String response = '''
 {
   "id": "42", "title": "Urdume Team", "active": "TRUE", "rating": "4.5", "price": 1999, "discount": -5,
   "createdAt": "2026-11-27T10:00:00Z", "updatedAt": 1795773600000, "site": " https://dart.dev ",
-  "modifiedAt": "Fri, 27 Nov 2026 10:00:00 GMT", "weight": 2.5, "byId": {"7": "Ana", "9": "Bia", "x": "?"},
+  "modifiedAt": "Fri, 27 Nov 2026 10:00:00 GMT", "weight": 2.5, "expiresAt": 1795773600, "nickname": "  ", "byId": {"7": "Ana", "9": "Bia", "x": "?"},
   "tags": ["dart", "json", 3], "ids": [1, "2", "x", 4], "matrix": [[1, 2], [3, "4"]],
   "labels": ["new", "hot", "new"], "bigId": "12345678901234567890", "flag": "0", "nickname": null,
   "status": 2, "statusText": "1", "teams": {"core": [{"name": "Ana"}], "docs": [{"name": "Bia", "age": 25}]},
@@ -133,20 +133,29 @@ Future<void> main() async {
 void decoding() {
   section('0. Decoding');
   show(
-    "response.staticDecode().get<String>('title').orNull",
-    response.staticDecode().get<String>('title').orNull,
+    "response.decodeJson().get<String>('title').orNull",
+    response.decodeJson().get<String>('title').orNull,
   );
   final Uint8List bytes = Uint8List.fromList(utf8.encode(response));
   show(
-    "bytes.staticDecode().get<String>('title').orNull",
-    bytes.staticDecode().get<String>('title').orNull,
+    "bytes.decode.get<String>('title').orNull",
+    bytes.decode.get<String>('title').orNull,
     'decoded straight from UTF-8 bytes',
   );
   show(
-    """'{"a": '.staticDecode().get<int>('a').orNull""",
-    '{"a": '.staticDecode().get<int>('a').orNull,
+    """'{"a": '.decode.get<int>('a').orNull""",
+    '{"a": '.decode.get<int>('a').orNull,
     'invalid JSON reads as empty',
   );
+  try {
+    response.decodeJson(source: 'GET /team').get<int>('title').required;
+  } on UrdumeException catch (e) {
+    show(
+      'decodeJson(source: ...) then a bad read',
+      e,
+      'labeled with its source',
+    );
+  }
 }
 
 /// 1. Pick a terminal for each field.
@@ -219,14 +228,29 @@ void conversions(UrdumeValue<dynamic> root) {
     '"Urdume Team" is not an int',
   );
   show(
-    "get<int>('weight')",
-    root.get<int>('weight').required,
-    '2.5 truncated, like toInt',
+    "get<int>('weight').orNull",
+    root.get<int>('weight').orNull,
+    '2.5 is not an int',
   );
   show(
-    "get<int>('weight').onlyInt.orNull",
-    root.get<int>('weight').onlyInt.orNull,
-    'onlyInt keeps decimals out',
+    "get<double>('weight').truncated",
+    root.get<double>('weight').truncated.required,
+    'drops the decimals on purpose',
+  );
+  show(
+    "get<double>('weight').rounded",
+    root.get<double>('weight').rounded.required,
+    'halves away from zero',
+  );
+  show(
+    "get<DateTime>('expiresAt').fromSeconds",
+    root.get<DateTime>('expiresAt').fromSeconds.required,
+    'epoch seconds',
+  );
+  show(
+    "get<String>('nickname').blankAsNull.or('-')",
+    root.get<String>('nickname').blankAsNull.or('-'),
+    '"  " reads as null',
   );
 }
 
@@ -343,6 +367,11 @@ void collections(UrdumeValue<dynamic> root) {
   show(
     "get('members').items((m) => m.get<String>('name').orNull)",
     root.get('members').items((m) => m.get<String>('name').orNull).required,
+  );
+  show(
+    "get('ids').itemsWhere<int>((i) => i.to<int>().orNull != 2)",
+    root.get('ids').itemsWhere<int>((i) => i.to<int>().orNull != 2).required,
+    'filtered out, not a failure',
   );
   show(
     "get<Set<String>>('labels')",

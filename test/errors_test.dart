@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:test/test.dart';
 import 'package:urdume/urdume.dart';
 
@@ -152,6 +154,46 @@ void main() {
             allOf(contains('…'), hasLength(lessThan(100))),
           ),
         ),
+      );
+    });
+
+    test('a map or list that throws while it is shown hides its value', () {
+      expect(
+        () => <String, dynamic>{'m': _ThrowingMap()}.get<int>('m').required,
+        fails('m', 'expected int, got Map (value hidden)'),
+      );
+      expect(
+        () => <String, dynamic>{'l': _ThrowingList()}.get<int>('l').required,
+        fails('l', 'expected int, got List (value hidden)'),
+      );
+      // Its own toString is not called: the preview shows its entries.
+      expect(
+        () => <String, dynamic>{'m': _Unprintable()}.get<int>('m').required,
+        fails('m', 'expected int, got Map `{a: 1}`'),
+      );
+    });
+
+    test('a deeply nested list does not overflow the stack', () {
+      Object deep = 1;
+      for (int i = 0; i < 20000; i++) {
+        deep = <Object>[deep];
+      }
+      final Map<String, dynamic> data = {'a': deep};
+      final String preview = 'expected int, got List `${'[' * 59}…`';
+      expect(() => data.get<int>('a').required, fails('a', preview));
+      expect(
+        () => data
+            .get('a')
+            .parse<int>((v) => UrdumeValue<int>(v).required)
+            .required,
+        fails('a', preview),
+      );
+      expect(
+        () => data.get('a').where((v) {
+          UrdumeValue<int>(v).required;
+          return true;
+        }).required,
+        fails('a', 'failed validation'),
       );
     });
 
@@ -534,6 +576,76 @@ void main() {
       );
     });
 
+    test('parse does not join the path of a read from the same JSON', () {
+      final UrdumeValue<dynamic> root = '{"price":{"currency":"BRL"}}'
+          .decodeJson(source: 'GET /price');
+      final Matcher whole = throwsA(
+        isA<UrdumeException>()
+            .having((e) => e.path, 'path', 'price.currency')
+            .having((e) => e.source, 'source', 'GET /price')
+            .having(
+              (e) => e.message,
+              'message',
+              startsWith(
+                'could not be parsed into int, threw '
+                'UrdumeException [GET /price] at price.amount: is missing',
+              ),
+            ),
+      );
+      UrdumeValue<int> parsed() => root
+          .get('price')
+          .get<String>('currency')
+          .parse<int>((_) => root.get('price').get<int>('amount').required);
+      expect(() => parsed().required, whole);
+      // With a listener, parse runs quietly: the other path.
+      Urdume.onFailure = (_) {};
+      expect(() => parsed().required, whole);
+    });
+
+    test('parse joins the path of a read from inside its value', () {
+      final Map<String, dynamic> data = {
+        'a': {
+          'a': {'b': 'x'},
+        },
+      };
+      expect(
+        () => data
+            .get('a')
+            .parse<int>((v) => (v as Map).get('a').get<int>('b').required)
+            .required,
+        fails('a.a.b', 'expected int, got String `x`'),
+      );
+      expect(
+        () => data
+            .get('a')
+            .parse<int>((_) => throw const UrdumeException('b', 'bad'))
+            .required,
+        fails('a.b', 'bad'),
+      );
+    });
+
+    test('parse keeps the path of an exception the parser throws', () {
+      // No listener and no redactKeys: the fast path of parse.
+      final Map<String, dynamic> data = {
+        'a': {'b': 'x'},
+      };
+      expect(
+        () => data
+            .get('a')
+            .parse<int>((v) => (v as Map).get<int>('b').required)
+            .required,
+        throwsA(
+          isA<UrdumeException>()
+              .having((e) => e.path, 'path', 'a.b')
+              .having(
+                (e) => e.message,
+                'message',
+                'expected int, got String `x`',
+              ),
+        ),
+      );
+    });
+
     test('missing values stay missing through parse and where', () {
       final UrdumeValue<int> missing = <String, dynamic>{}.get<int>('n');
       expect(missing.parse((n) => n * 2).optional, isNull);
@@ -566,4 +678,45 @@ void main() {
       );
     });
   });
+}
+
+/// A map that throws when its entries are read.
+final class _ThrowingMap extends MapBase<String, dynamic> {
+  @override
+  dynamic operator [](Object? key) => throw const FormatException('boom');
+
+  @override
+  void operator []=(String key, dynamic value) {}
+
+  @override
+  void clear() {}
+
+  @override
+  Iterable<String> get keys => throw const FormatException('boom');
+
+  @override
+  dynamic remove(Object? key) => null;
+}
+
+/// A list that throws when its items are read.
+final class _ThrowingList extends ListBase<dynamic> {
+  @override
+  int get length => 2;
+
+  @override
+  set length(int value) {}
+
+  @override
+  dynamic operator [](int index) => throw const FormatException('boom');
+
+  @override
+  void operator []=(int index, dynamic value) {}
+}
+
+/// A map whose toString throws.
+final class _Unprintable extends MapView<String, dynamic> {
+  _Unprintable() : super(const <String, dynamic>{'a': 1});
+
+  @override
+  String toString() => throw const FormatException('boom');
 }

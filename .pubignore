@@ -1,5 +1,7 @@
 # When this file exists, pub ignores .gitignore for packaging, so repeat it.
+.claude/
 .dart_tool/
+.DS_Store
 .fvm/
 .packages
 build/
@@ -11,3 +13,4 @@ pubspec.lock
 .fvmrc
 .github/
 benchmark/
+test/

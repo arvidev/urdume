@@ -1,4 +1,6 @@
+.claude/
 .dart_tool/
+.DS_Store
 .fvm/
 .packages
 build/

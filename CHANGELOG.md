@@ -1,3 +1,69 @@
+## 2.0.0
+
+Some reads behave differently: see Changed.
+
+### Added
+
+- `fromSeconds` reads an epoch in seconds as a `DateTime`.
+- `truncated` and `rounded` turn a number into an `int` on purpose.
+- `blankAsNull` reads an empty or blank string as `null`.
+- `itemsWhere`, `entriesWhere` and `mapOfWhere` leave out the elements a
+  test rejects, without reporting them as failures.
+- `source:` in `decodeJson`, `decodeIsolated` and `UrdumeValue(...)` labels
+  the payload, shown in `UrdumeException.source` and
+  `UrdumeFailure.source`.
+- `RedactKey(..., redactChildKeys: true)` hides the keys under a key, such
+  as e-mails used as keys, in paths and in `UrdumeFailure.key`.
+- `decodeJson()`, the new name of `staticDecode()`, and `.decode` and
+  `decodeIsolated()` on UTF-8 bytes.
+- `UrdumeOperation.mapOf`.
+- `RedactKey` compares by value.
+
+### Changed
+
+- `get<int>` no longer truncates a `double`: `4.9` is invalid, and so is
+  `4.0` on the VM (on the web it is an `int`).
+- A number read as `DateTime` may have a fraction, kept to the
+  microsecond, and a whole `double` reads the same on every platform.
+- `get<Map<String, V>>` no longer turns number keys into strings.
+- `mapOf` reports skipped entries as `UrdumeOperation.mapOf`.
+- With a nullable type, `where` and `parse` also run on JSON `null`.
+- A failed read inside `parse` or `where` is reported once, by the outer
+  read, and `parse` keeps its path.
+- `registerEnum` throws for a key that is not a `String` or a finite
+  number.
+- A context key cannot contain `[` or `]`.
+- `getAny([])` is absent.
+- `RedactKey` cannot be an element of a `const` set or a key of a `const`
+  map, now that it compares by value.
+- Slower: `required` and `optional` when they throw, which now note where
+  the exception came from.
+- Deprecated: `staticDecode()` (use `decodeJson()`) and `onlyInt`, which
+  no longer has an effect.
+- CI also validates the documentation links and analyzes the benchmark.
+  The publish workflow runs the same checks as CI, on the stable SDK, and
+  marks a pre-release as such on GitHub.
+
+### Fixed
+
+- `redactKeys` now also hides values inside `get<Map<...>>` and
+  `get<List<Map<...>>>`, in reads inside `parse` and `where`, and in
+  readers when there is no `onFailure` listener.
+- A map or list that throws while a message is written no longer escapes:
+  its preview is hidden.
+- A deeply nested list or map no longer overflows the stack when a message
+  is written about it.
+- On the web, an integer written as text beyond the safe integer range is
+  invalid for `int`, instead of a nearby number.
+- A registered generic type such as `Box<Payload>` nests in sets, maps and
+  lists even when its argument is not registered.
+- `unregister` returns `true` for a type built from its parts, forgets the
+  name given at registration, and replacing a type keeps a list of it that
+  was registered on its own.
+- `Map<K?, V>` keeps a `null` key.
+- HTTP dates accept the zone in any letter case.
+- An enum with number keys no longer matches `"Infinity"`.
+
 ## 1.2.0
 
 Some reads behave differently: see Changed.

@@ -67,8 +67,8 @@ void main() {
         'expected a JSON array, got String (value hidden)',
       );
       expect(
-        messageOf(() => data.get<int>('price').onlyInt.required),
-        'expected int, got double (value hidden) (has a fractional part)',
+        messageOf(() => data.get<int>('price').required),
+        'expected int, got double (value hidden) (use truncated or rounded)',
       );
       expect(
         messageOf(() => UrdumeValue<double>(double.nan).required),

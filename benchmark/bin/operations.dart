@@ -42,6 +42,8 @@ final Map<String, dynamic> json =
             'createdOffset': '2026-11-27T10:00:00+02:00',
             'day': '2026-11-27',
             'epoch': 1795773600000,
+            'epochSeconds': 1795773600,
+            'blank': '  ',
             'httpDate': 'Fri, 27 Nov 2026 10:00:00 GMT',
             'site': 'https://example.com/a?b=c',
             'role': 'admin',
@@ -111,7 +113,7 @@ final Map<String, int Function()> cases = <String, int Function()>{
 
   // ── One field, converted ────────────────────────────────────────────────
   '"42" -> int': () => json.get<int>('code').or(0),
-  '4.5 -> int': () => json.get<int>('price').or(0),
+  '4.5 -> int': () => json.get<double>('price').truncated.or(0),
   '42 -> double': () => json.get<double>('id').or(0).toInt(),
   '"4.5" -> double': () => json.get<double>('priceText').or(0).toInt(),
   '"4.5" -> num': () => json.get<num>('priceText').or(0).toInt(),
@@ -127,6 +129,8 @@ final Map<String, int Function()> cases = <String, int Function()>{
       json.get<DateTime>('createdOffset').required.day,
   'ISO day -> DateTime': () => json.get<DateTime>('day').required.day,
   'epoch ms -> DateTime': () => json.get<DateTime>('epoch').required.day,
+  'epoch s -> DateTime (fromSeconds)': () =>
+      json.get<DateTime>('epochSeconds').fromSeconds.required.day,
   'HTTP date -> DateTime': () => json.get<DateTime>('httpDate').required.day,
   'String -> Uri': () => json.get<Uri>('site').required.port,
   'String -> enum': () => json.get<Role>('role').required.index,
@@ -174,8 +178,9 @@ final Map<String, int Function()> cases = <String, int Function()>{
   'to<String>': () => id.to<String>().or('').length,
   'parse': () => id.parse((v) => v * 2).or(0),
   'where': () => id.where((v) => v > 0).or(0),
-  'onlyInt (int)': () => id.onlyInt.or(0),
-  'onlyInt (4.0)': () => json.get<int>('whole').onlyInt.or(0),
+  'truncated (int)': () => id.truncated.or(0),
+  'truncated (4.0)': () => json.get<double>('whole').truncated.or(0),
+  'blankAsNull': () => json.get<String>('blank').blankAsNull.or('-').length,
 
   // ── Lists and maps of 1000 ──────────────────────────────────────────────
   'items<int> (1000 ints)': () => json.get('ids').items<int>().required.length,
@@ -188,6 +193,15 @@ final Map<String, int Function()> cases = <String, int Function()>{
   'items(read) (1000 models)': () => json
       .get('members')
       .items(
+        (m) =>
+            Member(m.get<String>('name').required, m.get<int>('age').required),
+      )
+      .required
+      .length,
+  'itemsWhere(read) (1000 models)': () => json
+      .get('members')
+      .itemsWhere(
+        (m) => m.get<int>('age').or(0).isEven,
         (m) =>
             Member(m.get<String>('name').required, m.get<int>('age').required),
       )

@@ -20,7 +20,7 @@ conversions and no paths in errors).
 
 ## Every operation
 
-`bin/operations.dart` measures urdume alone, one case per operation (73 in
+`bin/operations.dart` measures urdume alone, one case per operation (79 in
 all): each terminal, each built-in conversion, dates, missing and invalid
 values, the ones that throw, navigation, lists and maps of 1000 elements and
 `decode`. Use it to compare two versions of the package: run it on each and
