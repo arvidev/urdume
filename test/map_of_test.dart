@@ -70,8 +70,8 @@ void main() {
   test('skips and reports keys and values that do not convert', () {
     expect(data.get('prices').mapOf<int, double>().required, {1: 9.9, 2: 5.0});
     expect(failures.map((f) => '${f.operation.name} ${f.path} ${f.type}'), [
-      'entries prices.x int',
-      'entries prices.3 double',
+      'mapOf prices.x int',
+      'mapOf prices.3 double',
     ]);
     expect(failures.first.key, 'x');
     expect(failures.first.raw, 1);

@@ -92,19 +92,16 @@ void main() {
     });
   });
 
-  group('String.staticDecode', () {
+  group('String.decodeJson', () {
     test('decodes like decode', () {
-      expect(
-        '{"a": [1, "2"]}'.staticDecode().raw,
-        '{"a": [1, "2"]}'.decode.raw,
-      );
-      expect('{"a": [1, "2"]}'.staticDecode().get('a').at<int>(1).required, 2);
-      expect('null'.staticDecode().optional, isNull);
+      expect('{"a": [1, "2"]}'.decodeJson().raw, '{"a": [1, "2"]}'.decode.raw);
+      expect('{"a": [1, "2"]}'.decodeJson().get('a').at<int>(1).required, 2);
+      expect('null'.decodeJson().optional, isNull);
     });
 
     test('invalid JSON fails like decode', () {
       for (final String broken in <String>['', '{', '{"a": }', '[1, 2,]']) {
-        final UrdumeValue<dynamic> root = broken.staticDecode();
+        final UrdumeValue<dynamic> root = broken.decodeJson();
         expect(root.orNull, isNull, reason: broken);
         expect(root.raw, broken, reason: broken);
         final String error = _errorOf(() => root.get<int>('n').required);
@@ -120,23 +117,23 @@ void main() {
     test('redactValues leaves the platform text out', () {
       Urdume.redactValues = true;
       expect(
-        () => '{"email": jane@example.com}'.staticDecode().required,
+        () => '{"email": jane@example.com}'.decodeJson().required,
         invalidJson(matches(RegExp(r'^invalid JSON( \(offset \d+\))?$'))),
       );
     });
   });
 
-  group('Uint8List.staticDecode', () {
+  group('Uint8List.decodeJson', () {
     Uint8List bytes(String text) => utf8.encode(text);
 
     test('decodes UTF-8 JSON bytes like String.decode', () {
       const String body =
           '{"a": {"b": [1, "2", null, true, 3.5]}, "c": "ã 🌳"}';
-      final UrdumeValue<dynamic> root = bytes(body).staticDecode();
+      final UrdumeValue<dynamic> root = bytes(body).decodeJson();
       expect(root.raw, body.decode.raw);
       expect(root.get<String>('c').required, 'ã 🌳');
       expect(root.getPath<int>('a.b[1]').required, 2);
-      expect(bytes('null').staticDecode().optional, isNull);
+      expect(bytes('null').decodeJson().optional, isNull);
     });
 
     test('invalid JSON or UTF-8 never throws until required', () {
@@ -148,7 +145,7 @@ void main() {
         Uint8List.fromList(<int>[0x7B, 0xFF, 0x7D]),
       ];
       for (final Uint8List source in broken) {
-        final UrdumeValue<dynamic> root = source.staticDecode();
+        final UrdumeValue<dynamic> root = source.decodeJson();
         expect(root.orNull, isNull, reason: '$source');
         expect(root.raw, same(source), reason: '$source');
         expect(
@@ -163,13 +160,12 @@ void main() {
       Urdume.redactValues = true;
       for (final String broken in <String>['{"email": jane@example.com}']) {
         expect(
-          () => bytes(broken).staticDecode().required,
+          () => bytes(broken).decodeJson().required,
           invalidJson(matches(RegExp(r'^invalid JSON( \(offset \d+\))?$'))),
         );
       }
       expect(
-        () =>
-            Uint8List.fromList(<int>[0x22, 0xFF, 0x22]).staticDecode().required,
+        () => Uint8List.fromList(<int>[0x22, 0xFF, 0x22]).decodeJson().required,
         invalidJson(matches(RegExp(r'^invalid JSON( \(offset \d+\))?$'))),
       );
     });
@@ -215,6 +211,84 @@ void main() {
         () => root.required,
         invalidJson(matches(RegExp(r'^invalid JSON( \(offset \d+\))?$'))),
       );
+    });
+  });
+
+  group('names and sources', () {
+    test('staticDecode still works, as decodeJson', () {
+      // ignore: deprecated_member_use_from_same_package
+      expect('{"a": 1}'.staticDecode().get<int>('a').required, 1);
+      // ignore: deprecated_member_use_from_same_package
+      expect(utf8.encode('{"a": 1}').staticDecode().get<int>('a').required, 1);
+    });
+
+    test('bytes decode like strings, also in another isolate', () async {
+      final Uint8List bytes = utf8.encode('{"a": [1, "2"]}');
+      expect(bytes.decode.get('a').at<int>(1).required, 2);
+      expect((await bytes.decodeIsolated()).get('a').at<int>(1).required, 2);
+      final UrdumeValue<dynamic> broken = await Uint8List.fromList(<int>[
+        0x7B,
+      ]).decodeIsolated(source: 'GET /x');
+      expect(
+        _errorOf(() => broken.required),
+        startsWith('UrdumeException [GET /x] at <root>: invalid JSON'),
+      );
+    });
+
+    test('a source labels every exception read from the payload', () async {
+      const String body = '{"user": {"age": "x"}, "ids": [1, "y"]}';
+      for (final UrdumeValue<dynamic> root in <UrdumeValue<dynamic>>[
+        body.decodeJson(source: 'GET /users'),
+        utf8.encode(body).decodeJson(source: 'GET /users'),
+        await body.decodeIsolated(source: 'GET /users'),
+        UrdumeValue<dynamic>(jsonDecode(body), source: 'GET /users'),
+      ]) {
+        expect(
+          _errorOf(() => root.get('user').get<int>('age').required),
+          'UrdumeException [GET /users] at user.age: '
+          'expected int, got String `x`',
+        );
+        expect(
+          _errorOf(() => root.getPath<int>('user.name').required),
+          startsWith('UrdumeException [GET /users] at user.name: is missing'),
+        );
+        expect(
+          _errorOf(() => root.get<List<int>>('ids').required),
+          startsWith('UrdumeException [GET /users] at ids[1]:'),
+        );
+      }
+      expect(
+        _errorOf(() => 'nope'.decodeJson(source: 'cache').required),
+        startsWith('UrdumeException [cache] at <root>: invalid JSON'),
+      );
+      expect(
+        _errorOf(() => body.decode.get('user').get<int>('age').required),
+        startsWith('UrdumeException at user.age'),
+      );
+    });
+
+    test('a source reaches a value read with getPath', () {
+      final UrdumeValue<dynamic> root = UrdumeValue<dynamic>({
+        'a': {'b': 'x'},
+      }, source: 'GET /x');
+      UrdumeException errorOf() {
+        try {
+          root.getPath<int>('a.b').required;
+        } on UrdumeException catch (e) {
+          return e;
+        }
+        fail('expected an UrdumeException');
+      }
+
+      final UrdumeException error = errorOf();
+      expect(error.source, 'GET /x');
+      expect(error.toString(), startsWith('UrdumeException [GET /x] at a.b:'));
+
+      final List<UrdumeFailure> failures = <UrdumeFailure>[];
+      Urdume.onFailure = failures.add;
+      expect(errorOf().source, 'GET /x');
+      expect(failures.single.source, 'GET /x');
+      expect(failures.single.error.source, 'GET /x');
     });
   });
 }

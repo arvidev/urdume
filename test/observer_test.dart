@@ -271,4 +271,27 @@ void main() {
       expect(Urdume.onFailure, isNull);
     });
   });
+
+  group('sources', () {
+    test('failures carry the source of their payload', () {
+      final UrdumeValue<dynamic> root = UrdumeValue<dynamic>(<String, dynamic>{
+        'age': 'x',
+        'ids': [1, 'y'],
+      }, source: 'GET /me');
+      root.get<int>('age').orNull;
+      root.get('ids').items<int>();
+      expect(failures.map((f) => f.source), ['GET /me', 'GET /me']);
+      expect(failures.map((f) => f.error.source), ['GET /me', 'GET /me']);
+      expect(
+        failures.first.toString(),
+        'UrdumeFailure(orNull) [GET /me] at age: expected int, got String `x`',
+      );
+    });
+
+    test('without a source, there is none', () {
+      data.get<int>('age').orNull;
+      expect(failures.single.source, isNull);
+      expect(failures.single.error.source, isNull);
+    });
+  });
 }

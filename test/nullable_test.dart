@@ -243,4 +243,114 @@ void main() {
       expect(() => json.get<int?>('bad').required, throwsA(anything));
     });
   });
+
+  group('where and parse see JSON null', () {
+    final Map<String, dynamic> nulls = {'n': null};
+
+    String messageOf(Object? Function() read) {
+      try {
+        read();
+      } on UrdumeException catch (e) {
+        return e.message;
+      }
+      fail('expected an UrdumeException');
+    }
+
+    test('where tests JSON null for T? and dynamic', () {
+      expect(
+        messageOf(() => nulls.get<int?>('n').where((_) => false).required),
+        'failed validation',
+      );
+      expect(
+        messageOf(() => nulls.get('n').where((v) => v != null).required),
+        'failed validation',
+      );
+      expect(nulls.get<int?>('n').where((v) => v == null).required, isNull);
+    });
+
+    test('parse turns JSON null into a value, or keeps it null', () {
+      expect(nulls.get<int?>('n').parse<int>((x) => x ?? 99).required, 99);
+      expect(
+        nulls.get('n').parse<String>((x) => x == null ? 'none' : '$x').required,
+        'none',
+      );
+      expect(nulls.get<int?>('n').parse<int?>((x) => x).required, isNull);
+      expect(nulls.get<int?>('n').parse<int?>((x) => x).isAbsent, isFalse);
+      expect(
+        messageOf(() => nulls.get<int?>('n').parse<int>((x) => x).required),
+        'could not be parsed into int',
+      );
+      expect(failures.single.operation, UrdumeOperation.required);
+    });
+
+    test('nothing runs for a non-nullable type or an absent value', () {
+      bool called = false;
+      bool run(Object? _) => called = true;
+      expect(
+        messageOf(() => nulls.get<int>('n').where(run).required),
+        'is null, expected int',
+      );
+      expect(
+        messageOf(() => nulls.get<int?>('nope').where(run).required),
+        startsWith('is missing'),
+      );
+      nulls.get<int?>('nope').parse(run).orNull;
+      expect(called, isFalse);
+    });
+  });
+
+  group('blankAsNull', () {
+    final Map<String, dynamic> texts = {
+      'empty': '',
+      'spaces': ' \t\n',
+      'name': ' Ana ',
+    };
+
+    test('reads a blank string as null, without a failure', () {
+      expect(texts.get<String>('empty').blankAsNull.orNull, isNull);
+      expect(texts.get<String>('spaces').blankAsNull.or('-'), '-');
+      expect(texts.get<String>('spaces').blankAsNull.optional, isNull);
+      expect(texts.get<String?>('empty').blankAsNull.required, isNull);
+      expect(texts.get<String>('empty').blankAsNull.isAbsent, isFalse);
+      expect(failures, isEmpty);
+    });
+
+    test('keeps any other string, and missing stays missing', () {
+      expect(texts.get<String>('name').blankAsNull.required, ' Ana ');
+      expect(texts.get<String>('nope').blankAsNull.isAbsent, isTrue);
+    });
+
+    test('required says the value is blank', () {
+      expect(
+        () => texts.get<String>('spaces').blankAsNull.required,
+        throwsA(
+          isA<UrdumeException>()
+              .having((e) => e.path, 'path', 'spaces')
+              .having((e) => e.message, 'message', 'is blank, expected String'),
+        ),
+      );
+      expect(failures.single.operation, UrdumeOperation.required);
+    });
+
+    test('a read below it says it is a string', () {
+      for (final UrdumeValue<String> spaces in <UrdumeValue<String>>[
+        texts.get<String>('spaces'),
+        texts.get<String>('spaces').blankAsNull,
+      ]) {
+        expect(
+          () => spaces.get<int>('x').required,
+          throwsA(
+            isA<UrdumeException>()
+                .having((e) => e.path, 'path', 'spaces.x')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'is missing, expected int '
+                      '(spaces is a string, not a JSON object)',
+                ),
+          ),
+        );
+      }
+    });
+  });
 }

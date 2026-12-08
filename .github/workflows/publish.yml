@@ -51,10 +51,23 @@ jobs:
             exit 1
           fi
       - run: dart pub get
+      - run: dart format --output=none --set-exit-if-changed .
       - run: dart analyze --fatal-infos
+      - name: Analyze benchmark
+        working-directory: benchmark
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
       - run: dart test
       # The same tests compiled to JavaScript: the package also runs on the web.
       - run: dart test -p node
+      # Again minified, as in a release web build: nested types are built from
+      # type names, and messages must keep the names of built-in types.
+      - run: dart test -p node --dart2js-args=-O4
+      # And compiled to WebAssembly.
+      - run: dart test -p node -c dart2wasm
+      - run: dart run example/main.dart
+      - run: dart doc --validate-links
       - run: dart pub publish --dry-run
 
   publish:
@@ -100,4 +113,9 @@ jobs:
             exit 1
           fi
           printf '\n```bash\ndart pub add urdume\n```\n\nOn pub.dev: https://pub.dev/packages/urdume/versions/%s\n' "$version" >> notes.md
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "urdume $version" --notes-file notes.md --latest
+          if [[ "$version" == *-* ]]; then
+            release_flag="--prerelease"
+          else
+            release_flag="--latest"
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "urdume $version" --notes-file notes.md "$release_flag"

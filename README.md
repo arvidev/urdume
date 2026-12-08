@@ -2,7 +2,7 @@
 
 [![pub package](https://img.shields.io/pub/v/urdume.svg)](https://pub.dev/packages/urdume)
 [![CI](https://github.com/arvidev/urdume/actions/workflows/ci.yml/badge.svg)](https://github.com/arvidev/urdume/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/arvidev/urdume/blob/main/LICENSE)
 
 Read values out of decoded JSON safely, with one small fluent API.
 
@@ -20,9 +20,9 @@ final city = root.get('address').get<String>('city').orNull;
   type and outcome.
 - **Nothing throws unless you ask for it.** You pick `orNull`, `or`,
   `orElse`, `optional` or `required` for each field.
-- **Lenient where APIs are sloppy.** `"42"` reads as `int`, `"TRUE"` as
-  `bool`, `1999` as `String`, ISO and HTTP dates and epoch milliseconds as
-  `DateTime`.
+- **Lenient where APIs are sloppy, never where data would be lost.**
+  `"42"` reads as `int`, `"TRUE"` as `bool`, `1999` as `String`, ISO and
+  HTTP dates and epoch milliseconds as `DateTime`; `4.9` is not an `int`.
 - **Errors that say where and why,** and can keep personal data out of your
   logs:
   `UrdumeException at owner.address.city: is missing, expected String (owner.address is null)`.
@@ -44,18 +44,25 @@ Requires Dart 3.8 or later (Flutter 3.32 or later).
 
 ## Quick start
 
-Start from a JSON string with `.decode`, from any decoded `Map` with `get`,
-or wrap any decoded value with `UrdumeValue(...)`:
+Start from a JSON string or UTF-8 bytes with `.decode`, from any decoded
+`Map` with `get`, or wrap any decoded value with `UrdumeValue(...)`:
 
 ```dart
 final root = body.decode;                          // String -> UrdumeValue
-final fromBytes = bodyBytes.staticDecode();        // UTF-8 bytes -> UrdumeValue
+final fromBytes = bodyBytes.decode;                // UTF-8 bytes -> UrdumeValue
 final Map<String, dynamic> data = jsonDecode(body);
 data.get<int>('age');                              // Map -> UrdumeValue<int>
 UrdumeValue(jsonDecode(body)).at(0);               // List or primitive root
 ```
 
-`body.staticDecode()` does the same as `body.decode`, as a method.
+`decodeJson()` does the same as `.decode`, as a method (`staticDecode()` is
+its old name). Pass `source:` to label the payload: every exception and
+failure read from it then says where it came from.
+
+```dart
+final root = body.decodeJson(source: 'GET /orders');
+// UrdumeException [GET /orders] at items[2].price: expected int, got String `abc`
+```
 
 For a large body, `decodeIsolated` decodes it in a separate isolate, so
 it doesn't block the UI. It takes a little longer in total (it starts an
@@ -64,6 +71,7 @@ isolates, it decodes on the current thread.
 
 ```dart
 final root = await body.decodeIsolated();          // never throws, like .decode
+final fromBytes = await bodyBytes.decodeIsolated(source: 'GET /feed');
 ```
 
 `get<T>` returns an `UrdumeValue<T>`: the raw value, its conversion to `T`
@@ -107,7 +115,7 @@ data.getAny<String>(['first_name', 'firstName']).orNull; // inconsistent keys
 `getAny` picks the first key that holds a value, even one that does not
 convert (then `required` throws and `orNull` gives `null`). Else the first
 key that holds `null`. With none of them there, it is absent, and the error
-lists every key.
+lists every key. With no keys at all, it is absent.
 
 Or read a whole path at once, in the same format error messages use:
 
@@ -150,43 +158,45 @@ age.to<int>().orNull; // 30, reads the same raw value as another type
 
 | Type | Accepts |
 |---|---|
-| `int` | `int`, finite `double` in the 64-bit range (truncated: `3.7 -> 3`, or rejected with [`onlyInt`](#whole-numbers-only)), decimal integer `String` (trimmed) |
+| `int` | `int`, decimal integer `String` (trimmed). Never a `double`: see [decimals](#decimals-and-epoch-seconds) |
 | `double` | finite `num`, finite numeric `String` (trimmed) |
 | `num` | finite `num`, finite decimal numeric `String` (trimmed) |
 | `BigInt` | `int`, whole finite `double`, decimal integer `String` (trimmed) |
 | `bool` | `bool`, `"true"`/`"false"` (trimmed, any case), `1`/`0`, `"1"`/`"0"` (trimmed) |
 | `String` | `String`, finite `num` |
-| `DateTime` | ISO-8601 `String` with every field in range (`2026-02-31` is invalid); RFC 1123 / RFC 2822 (HTTP `Date`, RSS, e-mail: `Wed, 21 Oct 2015 07:28:00 GMT`), RFC 850 and `asctime` strings (as UTC); epoch **milliseconds** `int` (as UTC). Strings are trimmed |
+| `DateTime` | ISO-8601 `String` with every field in range (`2026-02-31` is invalid); RFC 1123 / RFC 2822 (HTTP `Date`, RSS, e-mail: `Wed, 21 Oct 2015 07:28:00 GMT`), RFC 850 and `asctime` strings (as UTC, zone in any case); epoch **milliseconds** number (as UTC, a fraction kept to the microsecond). Strings are trimmed |
 | `Uri` | non-blank `String` (trimmed) |
 | `Map<String, dynamic>`, `Map<String, Object?>` | any `Map` with `String` keys |
-| `List<E>`, `Map<K, V>` | any list or map whose items, keys and values all convert, nested at any depth ([more](#lists-and-maps)) |
+| `List<E>`, `Map<K, V>` | any list or map whose items, keys and values all convert, nested at any depth ([more](#lists-and-maps)); a `String` key must already be a string |
 | `Set<E>` | any list whose items all convert; repeated items are kept once |
 
 Every type also works nullable (`int?`). A value that already is a `T` is
 always accepted, so `get<Object>` or `get<List<dynamic>>` simply return the
 raw value. `NaN` and infinities are never accepted as numbers.
 
-If your API sends epoch **seconds**, say so with `parse`:
+### Decimals and epoch seconds
+
+`get<int>` never drops decimals: `4.9` is invalid, so a price sent in reais
+where cents were expected fails instead of becoming `4`. When you do want a
+whole number, read a `double` and say how:
 
 ```dart
-data.get<int>('expiresAt').parse(
-  (s) => DateTime.fromMillisecondsSinceEpoch(s * 1000, isUtc: true),
-);
+data.get<double>('rating').truncated.or(0); // 4.9 -> 4
+data.get<double>('rating').rounded.or(0);   // 4.5 -> 5, -2.5 -> -3
 ```
 
-### Whole numbers only
+On the web every JSON number is a JavaScript double and `4.0` is an `int`
+there, so `get<int>` reads `4.0` as `4` on the web and rejects it on the VM.
 
-`get<int>` reads `4.9` as `4`, like `num.toInt()`. When losing the decimals
-would be a bug (cents, quantities, ids), add `onlyInt`:
+A number read as `DateTime` is epoch **milliseconds**. If your API sends
+**seconds** (JWT `exp`, Stripe, Unix), add `fromSeconds`:
 
 ```dart
-data.get<int>('quantity').onlyInt.required; // 4, 4.0 and "4" read as 4; 4.9 throws
-data.get<int>('quantity').onlyInt.or(0);    // 4.9 gives 0 (and is reported)
+data.get<DateTime>('expiresAt').fromSeconds.required; // 1795773600 -> 2026-11-27
 ```
 
-`4.0` is accepted on purpose: on the web every JSON number is a JavaScript
-double, so refusing it would make the same JSON read differently per
-platform.
+Both keep a fraction to the microsecond. A date sent as text is not
+changed by `fromSeconds`.
 
 ## Lists and maps
 
@@ -197,6 +207,16 @@ data.get<List<int>>('ids').orNull;             // all-or-nothing: null if any it
 data.get('ids').items<int>().or([]);           // skips the items that fail
 data.get('scores').entries<int>().or({});      // Map<String, int>, skips failing entries
 data.get('shoes').mapOf<int, Shoe>().or({});   // Map<int, Shoe>: keys converted too
+```
+
+To leave out elements by a rule of yours, use `itemsWhere`, `entriesWhere`
+or `mapOfWhere`. A rejected element is not a failure, so it does not reach
+[`Urdume.onFailure`](#observing-failures):
+
+```dart
+data.get('orders').itemsWhere<Order>(
+  (order) => order.get<String>('status').orNull != 'draft',
+).or(const []);
 ```
 
 With a nullable type (`items<int?>()`, `entries<int?>()`,
@@ -238,6 +258,11 @@ data.get<int>('age').where((a) => a >= 0).required;        // validation
 data.get<String>('email').where((e) => e.contains('@')).orNull;
 ```
 
+Reads inside `parse` and `where` that fail are reported once, by the outer
+read. With a nullable type, JSON `null` reaches `parse` and `where` too, and
+a `parse` to a nullable type that gets `null` and returns `null` keeps it
+`null`.
+
 When `parse` returns `null` or `where` rejects the value, it reads as
 invalid: `orNull` gives `null`, while `required` and `optional` throw
 `could not be parsed into R` (with what it threw, if it threw) or
@@ -245,6 +270,14 @@ invalid: `orNull` gives `null`, while `required` and `optional` throw
 `failed validation: must be positive`. Values read from a
 rejected object are invalid too, so a filtered-out object never leaks its
 fields.
+
+Older APIs often send `""` or `"  "` for "no value". `blankAsNull` reads
+those as JSON `null`, so fallbacks apply without reporting a failure:
+
+```dart
+data.get<String>('nickname').blankAsNull.or('-');
+data.get<String>('name').blankAsNull.required; // "" throws: is blank, expected String
+```
 
 ## Your own types
 
@@ -292,13 +325,14 @@ Some rules keep the registry predictable:
 - **Register non-nullable types** (`Money`, not `Money?`). The nullable type
   and lists and maps of it are covered for you.
 - **Two enum values with the same key throw an `ArgumentError`.** A key
-  from `by` is a `String` or a number; a JSON number matches a number key
-  (`1` and `1.0` alike).
+  from `by` is a `String` or a finite number (anything else throws too); a
+  JSON number matches a number key (`1` and `1.0` alike).
 - **`name:` sets the name messages use** for the type, in `register`,
   `registerModel` and `registerEnum`.
 
 `Urdume.canConvert<T>()` tells you whether a type is known.
-`Urdume.unregister<T>()` removes one, and `Urdume.reset()` puts everything
+`Urdume.unregister<T>()` removes one (a nested type is built again from its
+parts), and `Urdume.reset()` puts everything
 back (registrations, `onFailure`, `redactValues`, `redactKeys` and the
 context), which keeps tests isolated:
 
@@ -327,7 +361,7 @@ Urdume.clearContext();
   `Urdume.autoDisposeContext = false` to keep values until `removeContext`,
   `clearContext` or `Urdume.reset()`.
 - Storing a key that is taken throws a `StateError`; pass
-  `forceReplace: true` to replace it. A key cannot contain `.`.
+  `forceReplace: true` to replace it. A key cannot contain `.`, `[` or `]`.
 - An unknown key reads as absent; `required` says
   `no context named "order"`.
 - A value read with `readContext` has a path that starts with the key
@@ -346,6 +380,7 @@ UrdumeException at members[5].name: is missing, expected String (no index 5 in m
 UrdumeException at user.email: is missing, expected String (no key "email" in user, which has "name", "mail")
 UrdumeException at price: expected Money, got int `1999` (no converter registered for Money; see Urdume.register)
 UrdumeException at <root>: invalid JSON: Unexpected end of input (offset 9)
+UrdumeException [GET /orders] at items[2].price: expected int, got String `abc`
 Hint: use optional, orNull or or(...) if the value can be absent.
 ```
 
@@ -421,6 +456,16 @@ A `RedactKey` looks at keys at any depth of the JSON. It covers:
   `RedactKey('email')`, reading `user` as an `int` does not quote the whole
   object, e-mail included.
 
+When the keys themselves are personal data, as in
+`{"byEmail": {"jane@example.com": {...}}}`, add `redactChildKeys: true`: the
+keys right under the matched one are written `<redacted>` in paths and in
+`UrdumeFailure.key`.
+
+```dart
+Urdume.redactKeys = [RedactKey('byEmail', redactChildKeys: true)];
+// UrdumeException at byEmail.<redacted>.age: expected int, got String (value hidden)
+```
+
 With either setting:
 
 - Set it before you read anything. A failure keeps the message it was
@@ -431,7 +476,8 @@ With either setting:
   `invalid JSON` and the offset) and the text of an exception thrown by a
   converter or a reader (its type stays).
 - Only the text of messages changes: your `Urdume.onFailure` listener still
-  receives the raw value and decides what to log.
+  receives the raw value and decides what to log. `UrdumeValue.path` and
+  `key` keep the real keys too.
 
 ## Observing failures
 
@@ -452,12 +498,13 @@ Each `UrdumeFailure` carries:
 
 | Field | Example |
 |---|---|
-| `operation` | `UrdumeOperation.orNull`, `or`, `orElse`, `optional`, `required`, `items`, `entries` (also used by `mapOf`) |
+| `operation` | `UrdumeOperation.orNull`, `or`, `orElse`, `optional`, `required`, `items`, `entries`, `mapOf` |
 | `path` / `key` | `members[1]` / `1` |
 | `raw` | `{age: 3}` |
 | `type` | `User` |
 | `error` | the `UrdumeException`, e.g. at `members[1].name` |
 | `fallback` | the value returned instead by `or` / `orElse` |
+| `source` | the label given to `decodeJson` or `UrdumeValue`, e.g. `GET /orders` |
 | `willThrow` | `true` for `required` and `optional` |
 
 It is reported when a terminal reads a present but invalid value (or one
@@ -477,15 +524,15 @@ Results depend on the machine, the SDK and the data:
 
 | Read | Plain Dart | urdume | deep_pick 1.4.0 | urdume vs deep_pick |
 |---|---:|---:|---:|---:|
-| int field | 7 ns | 8 ns | 32 ns | 3.9x faster |
-| `"42"` -> int | 11 ns | 16 ns | 35 ns | 2.2x faster |
-| 3 levels deep (`owner.address.city`) | 23 ns | 35 ns | 55 ns | 1.6x faster |
-| missing, 3 levels -> null | 11 ns | 22 ns | 52 ns | 2.4x faster |
-| ISO date -> `DateTime` | 554 ns | 51 ns | 1695 ns | 33.2x faster |
-| list of 1000 ints (half are strings) | 7.5 µs | 12.3 µs | 42.8 µs | 3.5x faster |
-| list of 1000 models | 18.9 µs | 33.0 µs | 148.2 µs | 4.5x faster |
-| map of 1000 entries -> `Map<String, int>` | 26.9 µs | 26.2 µs | 105.0 µs | 4.0x faster |
-| `required` on a missing value (throws) | 1.7 µs | 1.6 µs | 4.0 µs | 2.5x faster |
+| int field | 7 ns | 9 ns | 31 ns | 3.6x faster |
+| `"42"` -> int | 10 ns | 15 ns | 35 ns | 2.3x faster |
+| 3 levels deep (`owner.address.city`) | 23 ns | 36 ns | 55 ns | 1.5x faster |
+| missing, 3 levels -> null | 11 ns | 21 ns | 49 ns | 2.4x faster |
+| ISO date -> `DateTime` | 553 ns | 54 ns | 1703 ns | 31.6x faster |
+| list of 1000 ints (half are strings) | 7.7 µs | 12.8 µs | 43.4 µs | 3.4x faster |
+| list of 1000 models | 19.4 µs | 33.6 µs | 150.8 µs | 4.5x faster |
+| map of 1000 entries -> `Map<String, int>` | 25.7 µs | 27.2 µs | 106.9 µs | 3.9x faster |
+| `required` on a missing value (throws) | 1.7 µs | 2.4 µs | 4.0 µs | 1.7x faster |
 
 "Plain Dart" is hand-written casting
 (`json['owner']?['address']?['city'] as String?`): the floor, with none of
@@ -537,7 +584,7 @@ Things to know:
 | `pick(json, 'users').asListOrEmpty(User.fromPick)` | `json.get<List<User>>('users').or([])`, or `items(...)` with a reader |
 | `pick(json, 'm').asMapOrEmpty(mapKey: ..., mapValue: ...)` | `json.get('m').mapOf<K, V>(...).or({})` |
 | `pick(json, 'id').letOrNull((p) => UserId(p.asStringOrThrow()))` | `json.get<String>('id').parse(UserId.new).orNull` |
-| `asIntOrThrow()` on `4.9` (throws) | `get<int>('n').onlyInt.required` |
+| `asIntOrThrow()` on `4.9` (throws) | `get<int>('n').required` |
 | `pick(json, 'a').isAbsent` | `json.get('a').isAbsent` |
 | `.redactValues()` | `Urdume.redactValues` |
 | extensions on `Pick` for your types | `Urdume.register`, `registerModel`, `registerEnum`, then `get<T>` |
@@ -555,4 +602,4 @@ Things to know:
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/arvidev/urdume/blob/main/LICENSE).

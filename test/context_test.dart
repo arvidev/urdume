@@ -147,16 +147,20 @@ void main() {
     expect(Urdume.readContext<int>('order.id').required, 9);
   });
 
-  test('a key with "." throws an ArgumentError', () {
+  test('a key with ".", "[" or "]" throws an ArgumentError', () {
     final Matcher rejected = throwsA(
       isA<ArgumentError>().having(
         (e) => e.message,
         'message',
-        'a context key cannot contain "."',
+        'a context key cannot contain ".", "[" or "]"',
       ),
     );
     expect(() => body.decodeInContext('a.b'), rejected);
     expect(() => <String, dynamic>{}.storeInContext('.'), rejected);
+    expect(() => body.decodeInContext('a[0]'), rejected);
+    expect(() => body.decodeInContext('[0]'), rejected);
+    expect(() => body.decodeInContext('a]b'), rejected);
+    expect(() => <String, dynamic>{}.storeInContext('['), rejected);
     expect(Urdume.readContext('a').isAbsent, isTrue);
   });
 

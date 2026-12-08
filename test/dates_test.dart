@@ -375,4 +375,193 @@ void main() {
       expect(UrdumeValue<num>('4.0').orNull, isA<double>());
     });
   });
+
+  group('epoch numbers', () {
+    test('a double is milliseconds on every platform, to the microsecond', () {
+      expect(
+        UrdumeValue<DateTime>(1795773600000.0).required,
+        DateTime.utc(2026, 11, 27, 10),
+      );
+      expect(
+        UrdumeValue<DateTime>(1795773600000.5).required,
+        DateTime.fromMicrosecondsSinceEpoch(1795773600000500, isUtc: true),
+      );
+    });
+
+    test('fromSeconds reads the number as seconds', () {
+      final Map<String, dynamic> data = {
+        'exp': 1795773600,
+        'precise': 1795773600.25,
+        'text': '2026-11-27T10:00:00Z',
+        'huge': 8.7e12,
+        'nothing': null,
+      };
+      expect(
+        data.get<DateTime>('exp').fromSeconds.required,
+        DateTime.utc(2026, 11, 27, 10),
+      );
+      expect(data.get<DateTime>('exp').fromSeconds.required.isUtc, isTrue);
+      expect(
+        data.get<DateTime>('precise').fromSeconds.required,
+        DateTime.fromMicrosecondsSinceEpoch(1795773600250000, isUtc: true),
+      );
+      expect(
+        data.get<DateTime>('text').fromSeconds.required,
+        DateTime.utc(2026, 11, 27, 10),
+      );
+      expect(data.get<DateTime?>('nothing').fromSeconds.required, isNull);
+      expect(data.get<DateTime>('nope').fromSeconds.optional, isNull);
+      expect(
+        () => data.get<DateTime>('huge').fromSeconds.required,
+        throwsA(
+          isA<UrdumeException>().having(
+            (e) => e.message,
+            'message',
+            'expected DateTime, got double `8700000000000.0` '
+                '(not a valid epoch in seconds)',
+          ),
+        ),
+        skip: identical(0, 0.0) ? 'the web prints 8700000000000' : null,
+      );
+    });
+
+    test('a whole double is exact, however far in time', () {
+      expect(
+        UrdumeValue<DateTime>(253402300799999.0).required,
+        DateTime.fromMillisecondsSinceEpoch(253402300799999, isUtc: true),
+      );
+      expect(
+        UrdumeValue<DateTime>(8639999999999.0).fromSeconds.required,
+        DateTime.fromMillisecondsSinceEpoch(8639999999999000, isUtc: true),
+      );
+    });
+
+    test('a fraction is kept, however far in time', () {
+      final DateTime ms = UrdumeValue<DateTime>(253402300799999.5).required;
+      final DateTime seconds = UrdumeValue<DateTime>(
+        253402300799.25,
+      ).fromSeconds.required;
+      expect(seconds, DateTime.utc(9999, 12, 31, 23, 59, 59, 250));
+      // Where DateTime has no microseconds, both sides lose them alike.
+      expect(ms, DateTime.utc(9999, 12, 31, 23, 59, 59, 999, 500));
+    });
+
+    group('fromSeconds after where or parse', () {
+      final Map<String, dynamic> data = {
+        'exp': 1795773600,
+        'text': '2026-11-27T10:00:00Z',
+        'nothing': null,
+      };
+      final DateTime time = DateTime.utc(2026, 11, 27, 10);
+
+      test('is invalid for a number', () {
+        final Matcher misplaced = throwsA(
+          isA<UrdumeException>()
+              .having((e) => e.path, 'path', 'exp')
+              .having(
+                (e) => e.message,
+                'message',
+                'fromSeconds must come right after get, before where or parse',
+              ),
+        );
+        expect(
+          () =>
+              data.get<DateTime>('exp').where((_) => true).fromSeconds.required,
+          misplaced,
+        );
+        expect(
+          () => data
+              .get<DateTime?>('exp')
+              .where((_) => true)
+              .fromSeconds
+              .required,
+          misplaced,
+        );
+        expect(
+          () => data
+              .get<int>('exp')
+              .parse<DateTime>((_) => DateTime.utc(2000))
+              .fromSeconds
+              .required,
+          misplaced,
+        );
+        expect(
+          () => data
+              .get<DateTime>('exp')
+              .where((_) => false)
+              .fromSeconds
+              .required,
+          throwsA(
+            isA<UrdumeException>().having(
+              (e) => e.message,
+              'message',
+              'failed validation',
+            ),
+          ),
+        );
+      });
+
+      test('is fine right after get, and for text, null or missing', () {
+        expect(
+          data.get<DateTime>('exp').fromSeconds.where((_) => true).required,
+          time,
+        );
+        expect(
+          data.get<DateTime>('exp').fromSeconds.fromSeconds.required,
+          time,
+        );
+        expect(
+          data
+              .get<DateTime>('exp')
+              .fromSeconds
+              .where((_) => true)
+              .fromSeconds
+              .required,
+          time,
+        );
+        expect(
+          data
+              .get<int>('exp')
+              .parse<DateTime>((_) => DateTime.utc(2000))
+              .to<DateTime>()
+              .fromSeconds
+              .required,
+          time,
+        );
+        expect(
+          data.get<DateTime>('text').where((_) => true).fromSeconds.required,
+          time,
+        );
+        expect(
+          data
+              .get<DateTime?>('nothing')
+              .where((_) => true)
+              .fromSeconds
+              .required,
+          isNull,
+        );
+        expect(
+          data.get<DateTime>('nothing').where((_) => true).fromSeconds.orNull,
+          isNull,
+        );
+        expect(
+          data.get<DateTime>('nope').where((_) => true).fromSeconds.optional,
+          isNull,
+        );
+      });
+    });
+  });
+
+  test('HTTP dates accept their zone in any letter case', () {
+    final DateTime want = DateTime.utc(1994, 11, 6, 8, 49, 37);
+    for (final String text in <String>[
+      'Sun, 06 Nov 1994 08:49:37 gmt',
+      'Sun, 06 Nov 1994 08:49:37 Gmt',
+      'Sun, 06 Nov 1994 08:49:37 utc',
+      'Sun, 06 Nov 1994 08:49:37 ut',
+      'Sun, 06 Nov 1994 08:49:37 z',
+    ]) {
+      expect(date(text), want, reason: text);
+    }
+  });
 }

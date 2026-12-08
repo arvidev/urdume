@@ -198,7 +198,8 @@ void main() {
       expect(data.get('user').get('addresses').at(1).key, 1);
       expect(UrdumeValue<dynamic>(data).key, isNull);
       expect(data.get('user').to<Object>().key, 'user');
-      expect(data.get('user').getAny<String>(const []).key, 'user');
+      expect(data.get('user').getAny<String>(const []).key, isNull);
+      expect(data.get('user').getAny<String>(const []).path, 'user');
       expect(
         data.get('user').get<String>('name').parse((n) => n.length).key,
         'name',

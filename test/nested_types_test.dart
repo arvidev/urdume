@@ -217,7 +217,7 @@ void main() {
   group('sets', () {
     final Map<String, dynamic> data = decode('''{
       "tags": ["a", "b", "a"],
-      "ids": [1, "2", 2.0],
+      "ids": [1, "2", 2],
       "roles": ["admin", null, "admin"],
       "users": [{"name": "Ana"}, {"name": "Ana"}],
       "nested": {"x": [1, 1], "y": []},
@@ -456,4 +456,77 @@ void main() {
     expect(Urdume.canConvert<Iterable<int>>(), isFalse);
     expect(Urdume.canConvert<Future<int>>(), isFalse);
   });
+
+  group('registered generic types', () {
+    test('nest even when their type argument is not registered', () {
+      Urdume.register<Box<Unknown>>((raw) => Box<Unknown>(raw), name: 'Box');
+      expect(Urdume.canConvert<Set<Box<Unknown>>>(), isTrue);
+      expect(Urdume.canConvert<Map<String, Box<Unknown>?>>(), isTrue);
+      expect(Urdume.canConvert<List<List<Box<Unknown>>>>(), isTrue);
+      final Map<String, dynamic> data = {
+        'set': [1, 1, 2],
+        'map': {'a': 10, 'b': null},
+        'grid': [
+          [5],
+        ],
+      };
+      expect(data.get<Set<Box<Unknown>>>('set').required, {
+        const Box<Unknown>(1),
+        const Box<Unknown>(2),
+      });
+      expect(data.get<Map<String, Box<Unknown>?>>('map').required, {
+        'a': const Box<Unknown>(10),
+        'b': null,
+      });
+      expect(data.get<List<List<Box<Unknown>>>>('grid').required, [
+        [const Box<Unknown>(5)],
+      ]);
+    });
+  });
+
+  group('map keys', () {
+    test('String keys are never made from numbers', () {
+      expect(
+        UrdumeValue<Map<String, int>>(<dynamic, dynamic>{1: 2}).orNull,
+        isNull,
+      );
+      expect(
+        UrdumeValue<Map<String, dynamic>>(<dynamic, dynamic>{1: 2}).orNull,
+        isNull,
+      );
+      expect(
+        errorOf(
+          () =>
+              UrdumeValue<Map<String, int>>(<dynamic, dynamic>{1: 2}).required,
+        ),
+        '1: the key is not a valid String',
+      );
+    });
+
+    test('a null key is kept when the key type is nullable', () {
+      expect(
+        UrdumeValue<Map<int?, String>>(<Object?, dynamic>{
+          null: 'a',
+          '2': 'b',
+        }).required,
+        <int?, String>{null: 'a', 2: 'b'},
+      );
+      expect(
+        UrdumeValue<Map<int, String>>(<Object?, dynamic>{null: 'a'}).orNull,
+        isNull,
+      );
+    });
+  });
+}
+
+final class Box<X> {
+  const Box(this.item);
+
+  final Object? item;
+
+  @override
+  bool operator ==(Object other) => other is Box<X> && other.item == item;
+
+  @override
+  int get hashCode => item.hashCode;
 }

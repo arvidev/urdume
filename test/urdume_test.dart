@@ -146,7 +146,8 @@ void main() {
       expect(data.get<int>('snum').orNull, 12);
       expect(data.get<int>('snumSpaced').orNull, 42);
       expect(data.get<int>('sdbl').orNull, isNull);
-      expect(data.get<int>('dbl').orNull, 3);
+      expect(data.get<int>('dbl').orNull, isNull);
+      expect(data.get<double>('dbl').truncated.orNull, 3);
       expect(data.get<int>('inf').orNull, isNull);
       expect(data.get<int>('negInf').orNull, isNull);
       expect(data.get<int>('nan').orNull, isNull);
@@ -651,7 +652,7 @@ void main() {
     test('refuses to silently replace a converter unless replace: true', () {
       expect(() => Urdume.register<Cents>((raw) => null), throwsStateError);
       expect(() => Urdume.registerModel(User.fromJson), throwsStateError);
-      expect(data.get<int>('dbl').orNull, 3);
+      expect(data.get<int>('dbl').orNull, isNull);
       expect(data.get<int>('price').parse(Cents.new).required.value, 1999);
 
       Urdume.register<Money>(

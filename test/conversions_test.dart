@@ -9,12 +9,11 @@ void main() {
   tearDown(Urdume.reset);
 
   group('int', () {
-    test('accepts ints, finite doubles (truncated) and integer strings', () {
+    test('accepts ints and integer strings, not decimals', () {
       expect(as<int>(7), 7);
       expect(as<int>(-7), -7);
-      expect(as<int>(3.7), 3);
-      expect(as<int>(-3.7), -3);
-      expect(as<int>(2.0), 2);
+      expect(as<int>(3.7), isNull);
+      expect(as<int>(-3.7), isNull);
       expect(as<int>('12'), 12);
       expect(as<int>('-12'), -12);
       expect(as<int>('+12'), 12);
@@ -28,8 +27,8 @@ void main() {
       expect(as<int>(1e300), isNull);
       expect(as<int>(-1e300), isNull);
       expect(as<int>(9223372036854775808.0), isNull);
-      expect(as<int>(-9223372036854775808.0), lessThan(0));
-      expect(as<int>(9223372036854774784.0), 9223372036854774784);
+      expect(as<int>(-9223372036854775808.0), isNull);
+      expect(as<int>(9223372036854774784.0), isNull);
     });
 
     test('rejects non-integer strings, non-finite numbers and other types', () {
@@ -73,10 +72,43 @@ void main() {
         '-1234567890123456',
         '9007199254740993',
       ]) {
-        final int? expected = int.tryParse(raw.trim(), radix: 10);
+        final int? parsed = int.tryParse(raw.trim(), radix: 10);
+        // On the web an int beyond 2^53 is not exact: such text is invalid.
+        final int? expected =
+            identical(0, 0.0) &&
+                parsed != null &&
+                parsed.abs() > 9007199254740991
+            ? null
+            : parsed;
         final int? actual = as<int>(raw);
         expect(actual, expected, reason: raw);
         expect(actual?.isNegative, expected?.isNegative, reason: raw);
+      }
+    });
+
+    test('text beyond the safe integer range is invalid on the web', () {
+      const bool web = identical(0, 0.0);
+      expect(as<int>('9007199254740991'), 9007199254740991);
+      expect(as<int>(' -9007199254740991 '), -9007199254740991);
+      expect(as<int>('99999999999999999999999999'), isNull);
+      for (final String text in <String>[
+        '9007199254740993',
+        '-9007199254740993',
+        '9223372036854775807',
+      ]) {
+        expect(as<int>(text), web ? isNull : int.parse(text), reason: text);
+      }
+      if (web) {
+        expect(
+          () => UrdumeValue<int>('9007199254740993').required,
+          throwsA(
+            isA<UrdumeException>().having(
+              (e) => e.message,
+              'message',
+              'expected int, got String `9007199254740993`',
+            ),
+          ),
+        );
       }
     });
   });
@@ -236,7 +268,8 @@ void main() {
       for (final Object raw in <Object>[
         'not-a-date',
         '',
-        1795773600000.5,
+        double.nan,
+        8.7e15,
         true,
         <dynamic>[],
       ]) {
@@ -410,7 +443,8 @@ void main() {
 
   group('List<E>', () {
     test('converts every item, all-or-nothing', () {
-      expect(as<List<int>>(<dynamic>[1, '2', 3.9]), [1, 2, 3]);
+      expect(as<List<int>>(<dynamic>[1, '2', 3]), [1, 2, 3]);
+      expect(as<List<int>>(<dynamic>[1, 3.9]), isNull);
       expect(as<List<String>>(<dynamic>['a', 1]), ['a', '1']);
       expect(as<List<bool>>(<dynamic>['true', 0]), [true, false]);
       expect(as<List<double>>(<dynamic>[]), isEmpty);
@@ -421,7 +455,7 @@ void main() {
     });
 
     test('any iterable converts, not only lists', () {
-      expect(as<List<int>>(<Object?>{1, '2', 3.9}), [1, 2, 3]);
+      expect(as<List<int>>(<Object?>{1, '2', 3}), [1, 2, 3]);
       expect(as<List<int>>(<int>[1, 2].map((i) => '${i * 2}')), [2, 4]);
       expect(as<List<String>>(const <Object?>{}), isEmpty);
       expect(as<List<int>>(<Object?>{1, 'x'}), isNull);

@@ -1107,7 +1107,7 @@ void main() {
       expect(v.required, 61);
       final UrdumeValue<Map<String, dynamic>> m = data
           .get('user')
-          .parse<Map<String, dynamic>>((u) => u);
+          .parse<Map<String, dynamic>>((u) => u as Map<String, dynamic>);
       expect(m.required['n'], 7);
     });
 
@@ -1273,12 +1273,13 @@ void main() {
       expect(data.get('user').get('list').items<int>().required, <int>[1]);
     });
 
-    test('numeric strings and doubles convert, the rest is skipped', () {
+    test('numeric strings convert, the rest is skipped', () {
       final List<int> got = UrdumeValue<dynamic>(<dynamic>[
         1,
         '2',
         'x',
-        3.0,
+        ' 3',
+        3.5,
         null,
         <dynamic>[],
         4,
@@ -1468,7 +1469,7 @@ void main() {
       'b': '2',
       'c': 'x',
       'd': null,
-      'e': 5.0,
+      'e': '5',
     });
 
     test('skips what does not convert', () {
@@ -1927,7 +1928,7 @@ void main() {
     test('invalid JSON from bytes follows the chain too', () {
       final Uint8List bytes = Uint8List.fromList(<int>[0x7B, 0x22]);
       final UrdumeException e = failureOf(
-        () => bytes.staticDecode().get<int>('a').required,
+        () => bytes.decodeJson().get<int>('a').required,
       )!;
       expect(e.message, startsWith('invalid JSON'));
     });
@@ -2500,10 +2501,7 @@ void main() {
       expect(seen.map((f) => f.key), <String>['3', '4']);
       seen.clear();
       expect(root.get('m').mapOf<int, int>().required, <int, int>{1: 5});
-      expect(
-        seen.map((f) => f.operation),
-        everyElement(UrdumeOperation.entries),
-      );
+      expect(seen.map((f) => f.operation), everyElement(UrdumeOperation.mapOf));
       expect(seen.map((f) => f.path), <String>['m.x', 'm.3', 'm.4']);
       expect(seen[0].type, int);
       expect(seen[0].raw, 6);
@@ -2716,13 +2714,13 @@ void main() {
       expect(e.message, isNot(contains(secret)));
     });
 
-    test('whole numbers only hides the number', () {
+    test('a decimal read as int only hides the number', () {
       final String message = failureOf(
-        () => <String, dynamic>{'q': 4.9}.get<int>('q').onlyInt.required,
+        () => <String, dynamic>{'q': 4.9}.get<int>('q').required,
       )!.message;
       expect(
         message,
-        'expected int, got double $hiddenText (has a fractional part)',
+        'expected int, got double $hiddenText (use truncated or rounded)',
       );
     });
 

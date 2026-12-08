@@ -39,7 +39,7 @@ void main() {
 
   group('items', () {
     test('converts each item and skips the ones that fail, keeping order', () {
-      expect(data.get('ids').items<int>().required, [1, 2, 3]);
+      expect(data.get('ids').items<int>().required, [1, 2]);
       expect(data.get('ids').items<String>().required, ['1', '2', 'x', '3.9']);
     });
 
@@ -70,7 +70,7 @@ void main() {
       expect(
         data
             .get('ids')
-            .items((i) => i.to<int>().where((n) => n > 1).orNull)
+            .items((i) => i.to<double>().truncated.where((n) => n > 1).orNull)
             .required,
         [2, 3],
       );
@@ -201,6 +201,103 @@ void main() {
             startsWith('expected a JSON object, got'),
           ),
         ),
+      );
+    });
+  });
+
+  group('itemsWhere, entriesWhere and mapOfWhere', () {
+    final Map<String, dynamic> orders = {
+      'list': [
+        {'id': 1, 'status': 'paid'},
+        {'id': 2, 'status': 'draft'},
+        {'id': 'x', 'status': 'paid'},
+      ],
+      'byId': {
+        '1': {'status': 'paid'},
+        '2': {'status': 'draft'},
+        'x': {'status': 'paid'},
+      },
+    };
+
+    bool notDraft(UrdumeValue<dynamic> o) =>
+        o.get<String>('status').orNull != 'draft';
+
+    test('skip what the filter rejects without reporting it', () {
+      final List<UrdumeFailure> failures = <UrdumeFailure>[];
+      Urdume.onFailure = failures.add;
+      expect(
+        orders
+            .get('list')
+            .itemsWhere(notDraft, (o) => o.get<int>('id').orNull)
+            .required,
+        [1],
+      );
+      expect(failures.map((f) => f.path), ['list[2]']);
+      failures.clear();
+      expect(
+        orders
+            .get('byId')
+            .entriesWhere(notDraft, (o) => o.get<String>('status').orNull)
+            .required,
+        {'1': 'paid', 'x': 'paid'},
+      );
+      expect(
+        orders
+            .get('byId')
+            .mapOfWhere<int, String>(
+              notDraft,
+              (o) => o.get<String>('status').orNull,
+            )
+            .required,
+        {1: 'paid'},
+      );
+      expect(failures.map((f) => f.operation), [UrdumeOperation.mapOf]);
+      expect(failures.single.path, 'byId.x');
+    });
+
+    test('without a reader, items convert like items<E>()', () {
+      expect(
+        <String, dynamic>{
+          'n': [1, '2', 3, 'x'],
+        }.get('n').itemsWhere<int>((n) => n.raw != 3).required,
+        [1, 2],
+      );
+    });
+
+    test('without a reader, items that do not convert are skipped', () {
+      final Map<String, dynamic> data = {
+        'list': [1, 'bad', null, 'x'],
+      };
+      bool all(UrdumeValue<dynamic> _) => true;
+      expect(data.get('list').itemsWhere<int>(all).required, [1]);
+      expect(data.get('list').itemsWhere<int?>(all).required, [1, null]);
+
+      final List<UrdumeFailure> failures = <UrdumeFailure>[];
+      Urdume.onFailure = failures.add;
+      expect(data.get('list').itemsWhere<int>(all).required, [1]);
+      expect(failures.map((f) => f.operation), [
+        UrdumeOperation.items,
+        UrdumeOperation.items,
+        UrdumeOperation.items,
+      ]);
+      expect(failures.map((f) => f.path), ['list[1]', 'list[2]', 'list[3]']);
+    });
+
+    test('a filter that throws skips the item and reports it', () {
+      final List<UrdumeFailure> failures = <UrdumeFailure>[];
+      Urdume.onFailure = failures.add;
+      expect(
+        orders.get('list').itemsWhere<Object>((o) {
+          if (o.get('id').raw == 2) throw const FormatException('nope');
+          return true;
+        }).required,
+        hasLength(2),
+      );
+      expect(failures.single.path, 'list[1]');
+      expect(failures.single.type, bool);
+      expect(
+        failures.single.error.message,
+        'skipped, the filter threw FormatException: nope',
       );
     });
   });

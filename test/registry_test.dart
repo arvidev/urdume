@@ -331,4 +331,72 @@ void main() {
       expect(UrdumeValue<bool>('true').orNull, isTrue);
     });
   });
+
+  group('unregister', () {
+    test('forgets the name given at registration', () {
+      Urdume.register<Money>((raw) => null, name: 'Cash');
+      expect(
+        () => UrdumeValue<Money>(1).required,
+        throwsA(
+          isA<UrdumeException>().having(
+            (e) => e.message,
+            'message',
+            contains('Cash'),
+          ),
+        ),
+      );
+      expect(Urdume.unregister<Money>(), isTrue);
+      expect(
+        () => UrdumeValue<Money>(1).required,
+        throwsA(
+          isA<UrdumeException>().having(
+            (e) => e.message,
+            'message',
+            isNot(contains('Cash')),
+          ),
+        ),
+      );
+    });
+
+    test('says a built type had a converter, which is built again', () {
+      expect(Urdume.canConvert<Set<int>>(), isTrue);
+      expect(Urdume.unregister<Set<int>>(), isTrue);
+      expect(Urdume.canConvert<Set<int>>(), isTrue);
+      expect(Urdume.unregister<Money>(), isFalse);
+    });
+
+    test('replacing a type keeps a list of it registered on its own', () {
+      Urdume.register<List<int>>((raw) => <int>[999], replace: true);
+      Urdume.register<int>((raw) => raw == 'one' ? 1 : null, replace: true);
+      expect(UrdumeValue<int>('one').required, 1);
+      expect(UrdumeValue<List<int>>('custom').required, <int>[999]);
+      expect(Urdume.unregister<int>(), isTrue);
+      expect(UrdumeValue<List<int>>('custom').required, <int>[999]);
+    });
+  });
+
+  group('registerEnum keys', () {
+    test('must be a String or a finite number', () {
+      for (final Object Function(Status) by in <Object Function(Status)>[
+        (s) => s == Status.active,
+        (_) => Object(),
+        (_) => double.nan,
+        (s) => s == Status.active ? double.infinity : 1,
+        (s) => s == Status.active ? double.negativeInfinity : 1,
+      ]) {
+        expect(
+          () => Urdume.registerEnum(Status.values, by: by),
+          throwsArgumentError,
+        );
+      }
+      expect(Urdume.canConvert<Status>(), isFalse);
+    });
+
+    test('a numeric text matches only a finite key', () {
+      Urdume.registerEnum(Status.values, by: (s) => s.index + 1);
+      expect(UrdumeValue<Status>('2').orNull, Status.blocked);
+      expect(UrdumeValue<Status>('Infinity').orNull, isNull);
+      expect(UrdumeValue<Status>('NaN').orNull, isNull);
+    });
+  });
 }
